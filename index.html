@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#080b12">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="مملكة ما وراء الظلال — لعبة مغامرة عربية بعالم مفتوح">
+  <title>مملكة ما وراء الظلال</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <canvas id="game-canvas" tabindex="0" aria-label="مشهد عالم مملكة ما وراء الظلال ثلاثي الأبعاد"></canvas>
+
+  <div id="hud-root" class="hud-root" dir="rtl" lang="ar">
+    <div id="letterbox-top" class="letterbox letterbox--top" aria-hidden="true"></div>
+    <div id="letterbox-bottom" class="letterbox letterbox--bottom" aria-hidden="true"></div>
+
+    <div id="hud-top" class="hud-layer hud-layer--top"></div>
+    <div id="hud-right" class="hud-layer hud-layer--right"></div>
+    <div id="hud-left" class="hud-layer hud-layer--left"></div>
+    <div id="hud-bottom" class="hud-layer hud-layer--bottom"></div>
+    <div id="hud-subtitles" class="hud-layer hud-layer--subtitles"></div>
+    <div id="hud-toasts" class="hud-layer hud-layer--toasts" aria-live="polite"></div>
+
+    <div id="modal-root" class="modal-root" hidden></div>
+    <div id="profiler" class="profiler hud-panel" dir="ltr" lang="en" hidden></div>
+  </div>
+
+  <div id="boot-screen" class="boot-screen" role="dialog" aria-modal="true" aria-labelledby="boot-title">
+    <div class="boot-card hud-panel">
+      <div class="boot-emblem" aria-hidden="true"><span class="boot-emblem__core"></span></div>
+      <h1 id="boot-title" class="boot-title">مملكة ما وراء الظلال</h1>
+      <p id="boot-subtitle" class="boot-subtitle">الليلة التي نسيها العالم</p>
+      <div id="boot-progress-track" class="boot-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="boot-progress-fill" class="boot-progress__fill"></div>
+      </div>
+      <p id="boot-status" class="boot-status" aria-live="polite">جارٍ إيقاظ المحرك...</p>
+      <button id="btn-start-journey" class="btn-primary" type="button" disabled>ابدأ الرحلة</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
