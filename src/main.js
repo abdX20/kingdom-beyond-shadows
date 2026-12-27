@@ -7,13 +7,15 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import {
   ACTIONS,
   ACTION_LIST,
+  BOOT_STAGES,
   CAMERA,
+  COMBAT,
   DEFAULT_PRESET,
   DRS,
   GAMEPAD_MAP,
@@ -21,16 +23,47 @@ import {
   KEYBINDINGS,
   PALETTE,
   PHYSICS,
+  WORLD,
+  getKingdomAt,
   getPreset
 } from './core/config.js';
 
-import { SimplexNoise, clamp, fbm2D, worley2D } from './core/math_noise.js';
+import {
+  SimplexNoise, SpatialHash2D, SpatialHash3D, clamp, fbm2D, smoothstep, worley2D
+} from './core/math_noise.js';
+import { generatePBRTextures } from './core/textures_pbr.js';
+import { createWorldUniforms } from './core/shaders_world.js';
+import {
+  LUT_MOODS,
+  bindEchoPass,
+  createEchoVisionShader,
+  createFilmicLUTShader
+} from './core/shaders_echo_fx.js';
+import { createTerrainSystem } from './world/terrain_foliage.js';
+import { createArchitectureSystem } from './world/architecture_puzzles.js';
 import { t } from './data/locale_ar.js';
 
 // Module-scope scratch objects: never allocate inside requestAnimationFrame.
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
+const SCRATCH_FORWARD = new THREE.Vector3();
+const SCRATCH_RIGHT = new THREE.Vector3();
+const SCRATCH_MOVE = new THREE.Vector3();
+const SCRATCH_ECHO = new THREE.Vector3();
+const SCRATCH_INTERACT = new THREE.Vector3();
+const SCRATCH_CAM_DIR = new THREE.Vector3();
+const SCRATCH_CAM_TARGET = new THREE.Vector3();
+const SCRATCH_CAM_LOOK = new THREE.Vector3();
 const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
+const INTERACT_NAMES = Object.freeze({
+  rayan_workshop: 'char_rayan',
+  abu_salim: 'char_abu_salim',
+  sage_idris: 'char_idris',
+  burhan: 'char_burhan',
+  karim_observatory: 'char_karim',
+  captain_tariq: 'char_tariq',
+  dana_loft: 'char_dana'
+});
 
 function yieldToBrowser() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -365,16 +398,17 @@ export class InputManager {
     this.clear();
   }
 }
-
 export class Engine {
-  constructor(canvas, profilerEl = null) {
+  constructor(canvas, profilerEl = null, hudRoot = null) {
     this.canvas = canvas;
     this.profilerEl = profilerEl;
+    this.hudRoot = hudRoot;
     this.presetName = DEFAULT_PRESET;
     this.preset = getPreset(DEFAULT_PRESET);
     this.running = false;
     this.disposed = false;
     this.contextLost = false;
+    this.worldReady = false;
     this.rafId = 0;
     this.lastTime = 0;
     this.accumulator = 0;
@@ -385,6 +419,11 @@ export class Engine {
     this.fpsFrames = 0;
     this.fps = 0;
     this.echoPulse = 0;
+    this.echoTimer = 0;
+    this.echoElapsed = 0;
+    this.lutMood = 0;
+    this.hudUpdateAccum = 0;
+    this.lastToast = '';
 
     this.input = new InputManager(canvas);
     this.drs = new AutoDRS();
@@ -401,13 +440,28 @@ export class Engine {
       this.contextLost = false;
       this.rebuildComposer();
       this.resize();
-      this.start();
+      if (this.worldReady) this.start();
     };
 
     window.addEventListener('resize', this._onResize);
     window.addEventListener('pagehide', this._onPageHide);
     canvas.addEventListener('webglcontextlost', this._onContextLost, false);
     canvas.addEventListener('webglcontextrestored', this._onContextRestored, false);
+
+    this.shared = createWorldUniforms();
+    this.chromaticPulse = { value: 0 };
+    this.spatialHash3D = new SpatialHash3D(16, 16);
+    this.spatialHash2D = new SpatialHash2D(16);
+    this.colliderScratch = [];
+    this.player = {
+      pos: new THREE.Vector3(-1180, 40, -350),
+      vel: new THREE.Vector3(),
+      yaw: 1.9,
+      pitch: 0.14,
+      onGround: true,
+      inWater: false,
+      feetY: 38
+    };
 
     this._initRenderer();
     this._initScene();
@@ -436,141 +490,148 @@ export class Engine {
       stencil: false
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.preset.exposure;
+    // ACES filmic tone mapping + sRGB conversion happen inside the final LUT pass.
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = this.preset.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.info.autoReset = true;
+    // Manual reset once per rendered frame so profiler counts reflection + composer passes.
+    this.renderer.info.autoReset = false;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(PALETTE.twilightDeep);
-    this.scene.fog = new THREE.FogExp2(0x121c2d, 0.022);
 
     this.camera = new THREE.PerspectiveCamera(
       CAMERA.fov, 1, CAMERA.near, CAMERA.far
     );
-    this.camera.position.set(0, 1.15, 6.8);
-    this.camera.lookAt(0, -0.2, 0);
+    this.camera.position.set(-1186, 42, -356);
   }
 
   _initScene() {
-    const hemi = new THREE.HemisphereLight(0x96beff, 0x2a1d14, 1.15);
+    // Sun direction matches the twilight sky dome's Mie halo.
+    const sunDir = this.shared.uSunDir.value;
+    const hemi = new THREE.HemisphereLight(0x96beff, 0x2a1d14, 0.95);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xffd9a0, 2.35);
-    key.position.set(6.5, 11, 7.5);
+    const key = new THREE.DirectionalLight(0xffd9a0, 1.95);
+    key.position.copy(sunDir).multiplyScalar(420);
     key.castShadow = this.preset.shadows;
     key.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
-    key.shadow.camera.near = 0.5;
-    key.shadow.camera.far = 40;
-    key.shadow.camera.left = -10;
-    key.shadow.camera.right = 10;
-    key.shadow.camera.top = 10;
-    key.shadow.camera.bottom = -10;
-    key.shadow.bias = -0.0005;
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 950;
+    key.shadow.camera.left = -150;
+    key.shadow.camera.right = 150;
+    key.shadow.camera.top = 150;
+    key.shadow.camera.bottom = -150;
+    key.shadow.bias = -0.0006;
+    key.shadow.normalBias = 0.04;
     this.scene.add(key);
+    this.scene.add(key.target);
     this.keyLight = key;
 
-    const cyanLight = new THREE.PointLight(PALETTE.echoCyan, 26, 18, 2);
-    cyanLight.position.set(0, 0.25, 0);
-    this.scene.add(cyanLight);
-    this.crystalLight = cyanLight;
+    if (this.hudRoot) {
+      this.hudTop = this.hudRoot.querySelector('#hud-top');
+      this.hudToasts = this.hudRoot.querySelector('#hud-toasts');
+      if (this.hudTop) {
+        this.hudTop.innerHTML = '';
+        this.hudKingdomChip = document.createElement('div');
+        this.hudKingdomChip.className = 'hud-chip hud-panel';
+        this.hudKingdomChip.dir = 'rtl';
+        this.hudTop.appendChild(this.hudKingdomChip);
+      }
+    }
+  }
 
-    const warmRim = new THREE.PointLight(PALETTE.antiqueGold, 12, 16, 2);
-    warmRim.position.set(-3.6, 2.4, -2.4);
-    this.scene.add(warmRim);
-
-    // Temporary lit twilight test crystal: verifies PBR, HDR bloom & fixed-step motion.
-    const crystalMaterial = new THREE.MeshPhysicalMaterial({
-      color: 0x3a6ea5,
-      emissive: 0x2a9ec9,
-      emissiveIntensity: 1.35,
-      metalness: 0.28,
-      roughness: 0.12,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.07,
-      ior: 1.45,
-      reflectivity: 0.9
+  async loadTextures(onProgress = () => {}) {
+    this.textures = await generatePBRTextures({
+      size: 256,
+      anisotropy: this.preset.anisotropy,
+      onProgress: (fraction, label) => onProgress(fraction, label)
     });
-    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(1.08, 0), crystalMaterial);
-    crystal.scale.set(0.78, 1.48, 0.78);
-    crystal.position.set(0, 0.15, 0);
-    crystal.castShadow = true;
-    crystal.receiveShadow = true;
-    this.scene.add(crystal);
-    this.crystal = crystal;
+  }
 
-    const coreColor = new THREE.Color().setRGB(1.35, 2.15, 2.75);
-    const core = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(0.42, 1),
-      new THREE.MeshBasicMaterial({ color: coreColor, toneMapped: false })
-    );
-    core.position.copy(crystal.position);
-    this.scene.add(core);
-    this.crystalCore = core;
+  async loadWorld(onProgress = () => {}) {
+    if (!this.textures) throw new Error('Procedural PBR textures must be generated first.');
+    this.terrain = createTerrainSystem({
+      scene: this.scene,
+      renderer: this.renderer,
+      preset: this.preset,
+      textures: this.textures,
+      shared: this.shared
+    });
+    await this.terrain.initialize((fraction) => onProgress(fraction * 0.82));
 
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(1.72, 0.032, 8, 72),
-      new THREE.MeshStandardMaterial({
-        color: PALETTE.antiqueGold,
-        metalness: 0.92,
-        roughness: 0.22,
-        emissive: 0x543711,
-        emissiveIntensity: 0.5
-      })
-    );
-    ring.position.set(0, 0.15, 0);
-    ring.rotation.set(Math.PI * 0.42, 0, 0.2);
-    ring.castShadow = true;
-    this.scene.add(ring);
-    this.crystalRing = ring;
+    this.architecture = createArchitectureSystem({
+      scene: this.scene,
+      textures: this.textures,
+      terrain: this.terrain,
+      shared: this.shared,
+      preset: this.preset,
+      spatialHash3D: this.spatialHash3D,
+      spatialHash2D: this.spatialHash2D
+    });
+    this.architecture.applyPreset(this.preset);
+    onProgress(1.0);
 
-    const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.5, 2.05, 0.46, 8),
-      new THREE.MeshStandardMaterial({
-        color: 0x172033,
-        metalness: 0.48,
-        roughness: 0.64
-      })
+    // Nader's procedural hero avatar with PBR cloak & Five-Eyed Pendant.
+    const avatar = new THREE.Group();
+    avatar.name = 'KBS_Nader';
+    const cloak = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.34, 0.98, 4, 10),
+      this.textures.materials.nader_cloak
     );
-    pedestal.position.set(0, -2.05, 0);
-    pedestal.castShadow = true;
-    pedestal.receiveShadow = true;
-    this.scene.add(pedestal);
-    this.pedestal = pedestal;
+    cloak.position.y = 0.88;
+    cloak.castShadow = true;
+    avatar.add(cloak);
+    const hood = new THREE.Mesh(
+      new THREE.SphereGeometry(0.29, 10, 8),
+      this.textures.materials.nader_cloak
+    );
+    hood.position.y = 1.62;
+    hood.castShadow = true;
+    avatar.add(hood);
+    const pendant = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.12, 0),
+      this.textures.materials.five_eyed_pendant
+    );
+    pendant.position.set(-0.2, 1.32, -0.22);
+    avatar.add(pendant);
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.95, 0.14),
+      this.textures.materials.twilight_blade
+    );
+    blade.position.set(0.38, 0.9, -0.14);
+    blade.rotation.z = -0.2;
+    avatar.add(blade);
+    this.player.avatar = avatar;
+    this.player.pendant = pendant;
+    this.scene.add(avatar);
 
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(1.62, 0.045, 8, 8),
-      new THREE.MeshStandardMaterial({
-        color: PALETTE.antiqueGold,
-        metalness: 0.85,
-        roughness: 0.3
-      })
-    );
-    rim.position.set(0, -1.81, 0);
-    rim.rotation.x = Math.PI * 0.5;
-    this.scene.add(rim);
-
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(11, 48),
-      new THREE.MeshStandardMaterial({
-        color: 0x0d1422,
-        metalness: 0.62,
-        roughness: 0.38
-      })
-    );
-    floor.position.set(0, -2.29, 0);
-    floor.rotation.x = -Math.PI * 0.5;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-    this.testFloor = floor;
+    // Start beside Nader's cottage in Ash Village (Elora).
+    const startX = -1180, startZ = -350;
+    const ground = this.terrain.heightAt(startX, startZ);
+    this.player.pos.set(startX, ground + PHYSICS.eyeHeight, startZ);
+    this.player.feetY = ground;
+    this.player.vel.set(0, 0, 0);
+    this.player.onGround = true;
+    this.player.yaw = 1.9;
+    this.player.pitch = 0.14;
+    this.shared.uPlayerPos.value.copy(this.player.pos);
+    this.shared.uEchoOrigin.value.copy(this.player.pos);
+    this.updateCamera();
+    this.worldReady = true;
+    this.applyPreset(this.presetName);
+    this.resize();
   }
 
   disposeComposer() {
     if (this.composer !== null && this.composer !== undefined) {
       this.composer.dispose();
       this.composer = null;
+    }
+    if (this.depthTextures) {
+      for (const depth of this.depthTextures) depth.dispose();
+      this.depthTextures = null;
     }
     if (this.bloomPass !== null && this.bloomPass !== undefined) {
       this.bloomPass.dispose();
@@ -581,7 +642,16 @@ export class Engine {
       this.hdrTarget = null;
     }
     this.renderPass = null;
-    this.outputPass = null;
+    this.echoPass = null;
+    this.lutPass = null;
+  }
+
+  static createDepthTexture(width, height) {
+    const depth = new THREE.DepthTexture(width, height, THREE.UnsignedIntType);
+    depth.format = THREE.DepthFormat;
+    depth.minFilter = THREE.NearestFilter;
+    depth.magFilter = THREE.NearestFilter;
+    return depth;
   }
 
   rebuildComposer() {
@@ -597,10 +667,22 @@ export class Engine {
       stencilBuffer: false,
       samples: this.preset.msaaSamples
     });
+    // Distinct depth attachments so EchoVision can reconstruct world positions
+    // from whichever ping-pong target RenderPass just wrote.
+    this.hdrTarget.depthTexture = Engine.createDepthTexture(width, height);
     this.composer = new EffectComposer(this.renderer, this.hdrTarget);
+    this.composer.renderTarget2.depthTexture = Engine.createDepthTexture(width, height);
+    this.depthTextures = [this.hdrTarget.depthTexture, this.composer.renderTarget2.depthTexture];
 
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.composer.addPass(this.renderPass);
+
+    this.echoPass = bindEchoPass(
+      new ShaderPass(createEchoVisionShader()),
+      this.shared,
+      { uChromaticPulse: this.chromaticPulse }
+    );
+    this.composer.addPass(this.echoPass);
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
@@ -611,16 +693,26 @@ export class Engine {
     this.bloomPass.enabled = this.preset.bloom;
     this.composer.addPass(this.bloomPass);
 
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
+    this.lutPass = new ShaderPass(createFilmicLUTShader());
+    this.lutPass.uniforms.uChromaticPulse = this.chromaticPulse;
+    this.lutPass.uniforms.uExposure.value = this.preset.exposure;
+    this.lutPass.uniforms.uLutMood.value = this.lutMood;
+    this.composer.addPass(this.lutPass);
+  }
+
+  setLutMood(index) {
+    const mood = clamp(Math.floor(index), 0, LUT_MOODS.length - 1);
+    this.lutMood = mood;
+    if (this.lutPass) this.lutPass.uniforms.uLutMood.value = mood;
+    return LUT_MOODS[mood].id;
   }
 
   applyPreset(name) {
     if (!GRAPHICS_PRESETS[name]) return false;
+    const prevMsaa = this.preset.msaaSamples;
     this.presetName = name;
     this.preset = getPreset(name);
 
-    this.renderer.toneMappingExposure = this.preset.exposure;
     this.renderer.shadowMap.enabled = this.preset.shadows;
     this.keyLight.castShadow = this.preset.shadows;
     this.keyLight.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
@@ -628,10 +720,19 @@ export class Engine {
       this.keyLight.shadow.map.dispose();
       this.keyLight.shadow.map = null;
     }
+    if (this.bloomPass) {
+      this.bloomPass.enabled = this.preset.bloom;
+      this.bloomPass.strength = this.preset.bloomStrength;
+      this.bloomPass.radius = this.preset.bloomRadius;
+      this.bloomPass.threshold = this.preset.bloomThreshold;
+    }
+    if (this.lutPass) this.lutPass.uniforms.uExposure.value = this.preset.exposure;
+    if (this.terrain) this.terrain.applyPreset(this.preset);
+    if (this.architecture) this.architecture.applyPreset(this.preset);
 
     this.drs.setEnabled(this.preset.autoDRS);
     this.drs.setScale(this.preset.renderScale);
-    this.rebuildComposer();
+    if (prevMsaa !== this.preset.msaaSamples) this.rebuildComposer();
     this.resize();
     return true;
   }
@@ -652,35 +753,335 @@ export class Engine {
 
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
-    this.composer.setPixelRatio(pixelRatio);
-    this.composer.setSize(width, height);
+    if (this.composer) {
+      this.composer.setPixelRatio(pixelRatio);
+      this.composer.setSize(width, height);
+    }
+    const bufferWidth = Math.max(1, Math.floor(width * pixelRatio));
+    const bufferHeight = Math.max(1, Math.floor(height * pixelRatio));
+    if (this.echoPass) this.echoPass.uniforms.uResolution.value.set(bufferWidth, bufferHeight);
+    if (this.lutPass) this.lutPass.uniforms.uResolution.value.set(bufferWidth, bufferHeight);
+  }
+
+  showToast(message) {
+    if (!this.hudToasts || !message) return;
+    if (message === this.lastToast) return;
+    this.lastToast = message;
+    const el = document.createElement('div');
+    el.className = 'hud-toast hud-panel';
+    el.dir = 'rtl';
+    el.textContent = message;
+    this.hudToasts.appendChild(el);
+    setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+      if (this.lastToast === message) this.lastToast = '';
+    }, 4200);
+  }
+
+  triggerEcho(origin, radius = COMBAT.echoRadius) {
+    this.echoTimer = COMBAT.echoDuration;
+    this.echoElapsed = 0;
+    this.echoPulse = 1.0;
+    this.chromaticPulse.value = 1.0;
+    this.shared.uEchoOrigin.value.copy(origin);
+    this.shared.uImpulsePos.value.copy(origin);
+    this.shared.uImpulseStrength.value = 1.0;
+    this.shared.uEchoRadius.value = 0.5;
+    this.shared.uEchoStrength.value = 0.0;
+    this.shared.uEchoPulse.value = 1.0;
+    if (this.architecture) this.architecture.onEchoPulse(origin, radius);
+    this.showToast(t('hud_echo_active'));
+  }
+
+  updateCameraLook() {
+    const delta = this.input.consumeMouseDelta(SCRATCH_MOUSE_DELTA);
+    this.player.yaw += delta.x * CAMERA.mouseSensitivity + this.input.padCameraX;
+    this.player.pitch = clamp(
+      this.player.pitch - delta.y * CAMERA.mouseSensitivity - this.input.padCameraY,
+      -0.82, 0.85
+    );
+  }
+
+  _canOccupy(x, feetY, z) {
+    const r = PHYSICS.playerRadius;
+    const h = PHYSICS.playerHeight;
+    if (this.terrain.heightAt(x, z) > feetY + PHYSICS.stepHeight + 0.35 &&
+        this.player.onGround) {
+      return false;
+    }
+    const list = this.spatialHash3D.queryBox(
+      x - r - 0.5, feetY + PHYSICS.stepHeight * 0.6, z - r - 0.5,
+      x + r + 0.5, feetY + h, z + r + 0.5, this.colliderScratch
+    );
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.active) continue;
+      if (feetY >= c.maxY - PHYSICS.stepHeight || feetY + h <= c.minY) continue;
+      const cx = clamp(x, c.minX, c.maxX);
+      const cz = clamp(z, c.minZ, c.maxZ);
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz < r * r) return false;
+    }
+    return true;
+  }
+
+  _resolveColliders(x, feetY, z) {
+    const r = PHYSICS.playerRadius;
+    const h = PHYSICS.playerHeight;
+    let px = x, pz = z;
+    const list = this.spatialHash3D.queryBox(
+      px - r - 0.5, feetY + PHYSICS.stepHeight * 0.6, pz - r - 0.5,
+      px + r + 0.5, feetY + h, pz + r + 0.5, this.colliderScratch
+    );
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (!c.active) continue;
+      if (feetY >= c.maxY - PHYSICS.stepHeight || feetY + h <= c.minY) continue;
+      const cx = clamp(px, c.minX, c.maxX);
+      const cz = clamp(pz, c.minZ, c.maxZ);
+      const dx = px - cx;
+      const dz = pz - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r * r) continue;
+      if (d2 > 1e-6) {
+        const d = Math.sqrt(d2);
+        const push = (r - d) / d;
+        px += dx * push;
+        pz += dz * push;
+      } else {
+        const left = Math.abs(px - c.minX);
+        const right = Math.abs(c.maxX - px);
+        const front = Math.abs(pz - c.minZ);
+        const back = Math.abs(c.maxZ - pz);
+        const min = Math.min(left, right, front, back);
+        if (min === left) px = c.minX - r;
+        else if (min === right) px = c.maxX + r;
+        else if (min === front) pz = c.minZ - r;
+        else pz = c.maxZ + r;
+      }
+    }
+    return { x: px, z: pz };
+  }
+
+  handleInteract() {
+    if (!this.architecture) return null;
+    const p = SCRATCH_INTERACT.set(
+      this.player.pos.x,
+      this.player.feetY + PHYSICS.eyeHeight * 0.75,
+      this.player.pos.z
+    );
+    const result = this.architecture.interactNearest(p, COMBAT.interactRange);
+    if (!result) return null;
+    if (typeof result === 'string') {
+      this.showToast(result);
+      return result;
+    }
+    if (result.type === 'echoPulse' && result.origin) {
+      this.triggerEcho(result.origin);
+    } else if (result.type === 'sixthClue') {
+      this.chromaticPulse.value = 1.0;
+      this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
+    } else if (result.type === 'fifthBell') {
+      this.chromaticPulse.value = 0.7;
+      this.showToast(result.message);
+    } else if (result.type === 'fifthGate') {
+      this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
+    } else if (result.type === 'puzzleSolved' || result.type === 'gate') {
+      this.showToast(result.message || t('hud_quest_updated', { objective: result.id }));
+    } else if (result.type === 'codex') {
+      this.showToast(t('hud_codex_unlocked', { title: t(result.id) }));
+    }
+    return result;
   }
 
   fixedUpdate(dt) {
     this.simTime += dt;
-    const t = this.simTime;
+    this.shared.uTime.value = this.simTime;
+    if (!this.worldReady) return;
 
-    this.crystal.rotation.y += dt * 0.72;
-    this.crystal.rotation.z = Math.sin(t * 0.65) * 0.14;
-    this.crystal.position.y = 0.15 + Math.sin(t * 1.15) * 0.14;
-    this.crystalCore.position.y = this.crystal.position.y;
-    this.crystalCore.rotation.y -= dt * 0.95;
-
-    this.crystalRing.rotation.z += dt * 0.45;
-    this.crystalRing.rotation.y = Math.sin(t * 0.4) * 0.25;
-
-    if (this.echoPulse > 0) this.echoPulse = Math.max(0, this.echoPulse - dt * 1.8);
-    const glow = 1.35 + Math.sin(t * 2.1) * 0.22 + this.echoPulse * 2.6;
-    this.crystal.material.emissiveIntensity = glow;
-    this.crystalLight.intensity = 24 + Math.sin(t * 2.1) * 3 + this.echoPulse * 18;
-
-    // Demonstrate wired input actions on the temporary test scene.
-    if (this.input.pressedAction(ACTIONS.echoVision)) {
-      this.echoPulse = 1.0;
+    if (this.input.pressedAction(ACTIONS.echoVision) ||
+        this.input.pressedAction(ACTIONS.memoryBurst)) {
+      SCRATCH_ECHO.set(
+        this.player.pos.x,
+        this.player.feetY + 1.15,
+        this.player.pos.z
+      );
+      this.triggerEcho(SCRATCH_ECHO,
+        this.input.pressedAction(ACTIONS.memoryBurst)
+          ? COMBAT.memoryBurstRadius : COMBAT.echoRadius);
     }
+    if (this.input.pressedAction(ACTIONS.interact)) this.handleInteract();
     if (this.input.pressedAction(ACTIONS.profiler) && this.profilerEl !== null) {
       this.profilerEl.hidden = !this.profilerEl.hidden;
       if (!this.profilerEl.hidden) this.fpsAccum = PROFILER_INTERVAL;
+    }
+    for (let i = 0; i < 4; i++) {
+      if (this.input.pressedAction(ACTIONS[`gadget${i + 1}`])) this.setLutMood(i);
+    }
+
+    // Echo Vision spherical wave + interactive grass impulse envelope.
+    if (this.echoTimer > 0) {
+      this.echoTimer = Math.max(0, this.echoTimer - dt);
+      this.echoElapsed += dt;
+      const expand = clamp(this.echoElapsed / 1.15, 0, 1);
+      const fade = clamp(this.echoTimer / 1.25, 0, 1);
+      this.shared.uEchoRadius.value = Math.max(0.5, COMBAT.echoRadius * expand);
+      this.shared.uEchoStrength.value = smoothstep(0, 0.32, this.echoElapsed) * fade;
+      this.shared.uEchoPulse.value = (1 - expand) * 0.9;
+    } else {
+      this.shared.uEchoStrength.value = 0;
+      this.shared.uEchoPulse.value = 0;
+    }
+    this.echoPulse = Math.max(0, this.echoPulse - dt * 1.8);
+    this.chromaticPulse.value = Math.max(0, this.chromaticPulse.value - dt * 2.2);
+    this.shared.uImpulseStrength.value = Math.max(0, this.shared.uImpulseStrength.value - dt * 1.4);
+
+    // Horizontal locomotion relative to camera yaw.
+    const p = this.player;
+    const yaw = p.yaw;
+    SCRATCH_FORWARD.set(Math.sin(yaw), 0, -Math.cos(yaw));
+    SCRATCH_RIGHT.set(Math.cos(yaw), 0, Math.sin(yaw));
+    const move = SCRATCH_MOVE.set(0, 0, 0)
+      .addScaledVector(SCRATCH_FORWARD, this.input.moveY)
+      .addScaledVector(SCRATCH_RIGHT, this.input.moveX);
+    if (move.lengthSq() > 1) move.normalize();
+
+    const feetBefore = p.feetY;
+    const groundBefore = this.terrain.heightAt(p.pos.x, p.pos.z);
+    const waterHere = WORLD.seaLevel +
+      this.terrain.gerstnerHeight(p.pos.x, p.pos.z, this.simTime);
+    p.inWater = waterHere > groundBefore + 0.9 && feetBefore < waterHere - 0.1;
+
+    const crouching = this.input.heldAction(ACTIONS.crouch);
+    const sprinting = this.input.heldAction(ACTIONS.sprint) && !crouching && !p.inWater;
+    const maxSpeed = p.inWater ? PHYSICS.swimSpeed
+      : (crouching ? PHYSICS.crouchSpeed : (sprinting ? PHYSICS.sprintSpeed : PHYSICS.walkSpeed));
+    const accel = p.onGround || p.inWater ? PHYSICS.acceleration
+      : PHYSICS.acceleration * PHYSICS.airControl;
+    const desiredX = move.x * maxSpeed;
+    const desiredZ = move.z * maxSpeed;
+    p.vel.x += clamp(desiredX - p.vel.x, -accel * dt, accel * dt);
+    p.vel.z += clamp(desiredZ - p.vel.z, -accel * dt, accel * dt);
+    if (move.lengthSq() < 0.001 && (p.onGround || p.inWater)) {
+      const friction = Math.max(0, 1 - PHYSICS.groundFriction * dt);
+      p.vel.x *= friction;
+      p.vel.z *= friction;
+    }
+
+    const nx = p.pos.x + p.vel.x * dt;
+    const nz = p.pos.z + p.vel.z * dt;
+    if (this._canOccupy(nx, p.feetY, nz)) {
+      p.pos.x = nx;
+      p.pos.z = nz;
+    } else if (this._canOccupy(nx, p.feetY, p.pos.z)) {
+      p.pos.x = nx;
+      p.vel.z = 0;
+    } else if (this._canOccupy(p.pos.x, p.feetY, nz)) {
+      p.pos.z = nz;
+      p.vel.x = 0;
+    } else {
+      p.vel.x = 0;
+      p.vel.z = 0;
+    }
+
+    const pushed = this._resolveColliders(p.pos.x, p.feetY, p.pos.z);
+    p.pos.x = pushed.x;
+    p.pos.z = pushed.z;
+
+    const ground = this.terrain.heightAt(p.pos.x, p.pos.z);
+    const water = WORLD.seaLevel +
+      this.terrain.gerstnerHeight(p.pos.x, p.pos.z, this.simTime);
+    p.inWater = water > ground + 0.9 && p.feetY < water - 0.1;
+
+    if (p.inWater) {
+      p.vel.y += PHYSICS.buoyancy * dt * 1.6;
+      if (this.input.heldAction(ACTIONS.jump)) p.vel.y += PHYSICS.buoyancy * dt * 2.4;
+      p.vel.y *= Math.max(0, 1 - PHYSICS.waterDrag * dt);
+      p.vel.y = clamp(p.vel.y, -8, 6);
+      p.feetY += p.vel.y * dt;
+      const buoyantFloor = Math.max(ground, water - 1.35);
+      if (p.feetY < buoyantFloor) {
+        p.feetY = buoyantFloor;
+        p.vel.y = Math.max(0, p.vel.y);
+      }
+      if (p.feetY > water - 0.95) {
+        p.feetY = water - 0.95;
+        p.vel.y = Math.min(0, p.vel.y);
+      }
+      p.onGround = false;
+    } else {
+      if (p.onGround && this.input.pressedAction(ACTIONS.jump)) {
+        p.vel.y = PHYSICS.jumpVelocity;
+        p.onGround = false;
+      }
+      p.vel.y = Math.max(PHYSICS.terminalVelocity, p.vel.y + PHYSICS.gravity * dt);
+      p.feetY += p.vel.y * dt;
+      if (p.feetY <= ground) {
+        p.feetY = ground;
+        p.vel.y = 0;
+        p.onGround = true;
+      } else if (p.feetY > ground + 0.15) {
+        p.onGround = false;
+      }
+    }
+
+    p.pos.y = p.feetY + (crouching ? PHYSICS.playerHeight * 0.62 : PHYSICS.eyeHeight);
+    this.shared.uPlayerPos.value.copy(p.pos);
+    this.player.avatar.position.set(p.pos.x, p.feetY, p.pos.z);
+    this.player.avatar.rotation.y = -yaw;
+    this.player.pendant.rotation.y = this.simTime * 1.7;
+  }
+
+  updateCamera() {
+    const p = this.player;
+    const cp = Math.cos(p.pitch);
+    SCRATCH_CAM_DIR.set(
+      Math.sin(p.yaw) * cp,
+      Math.sin(p.pitch) + 0.10,
+      -Math.cos(p.yaw) * cp
+    ).normalize();
+    SCRATCH_CAM_TARGET.set(p.pos.x, p.feetY + PHYSICS.eyeHeight + 0.18, p.pos.z);
+    this.camera.position.copy(SCRATCH_CAM_TARGET)
+      .addScaledVector(SCRATCH_CAM_DIR, -CAMERA.distance);
+    this.camera.position.addScaledVector(SCRATCH_RIGHT.set(Math.cos(p.yaw), 0, Math.sin(p.yaw)),
+      CAMERA.shoulderOffset);
+    const minY = this.terrain.heightAt(this.camera.position.x, this.camera.position.z) + 1.1;
+    if (this.camera.position.y < minY) this.camera.position.y = minY;
+    SCRATCH_CAM_LOOK.copy(SCRATCH_CAM_TARGET).addScaledVector(SCRATCH_CAM_DIR, 20);
+    this.camera.lookAt(SCRATCH_CAM_LOOK);
+    this.camera.updateMatrixWorld(true);
+  }
+
+  updateShadowFrustum() {
+    const p = this.player.pos;
+    this.keyLight.target.position.set(p.x, 0, p.z);
+    this.keyLight.position.copy(this.shared.uSunDir.value).multiplyScalar(420).add(this.keyLight.target.position);
+    this.keyLight.target.updateMatrixWorld();
+  }
+
+  updateHUD(frameDt) {
+    if (!this.hudKingdomChip) return;
+    this.hudUpdateAccum += frameDt;
+    if (this.hudUpdateAccum < 0.35) return;
+    this.hudUpdateAccum = 0;
+    const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
+    const echo = this.shared.uEchoStrength.value > 0.01
+      ? t('hud_echo_active') : t('hud_echo_ready');
+    this.hudKingdomChip.textContent = `${k ? k.nameAr : t('map_title')}  ·  ${echo}`;
+
+    if (this.architecture) {
+      const interact = this.architecture.peekNearest(
+        SCRATCH_INTERACT.set(this.player.pos.x, this.player.feetY + 1.2, this.player.pos.z),
+        COMBAT.interactRange
+      );
+      if (interact && interact.labelKey) {
+        const nameKey = INTERACT_NAMES[interact.id];
+        const label = nameKey
+          ? t(interact.labelKey, { name: t(nameKey) })
+          : t(interact.labelKey, { count: 5 });
+        this.showToast(label.includes('{') ? t('hud_interact') : label);
+      }
     }
   }
 
@@ -693,16 +1094,37 @@ export class Engine {
     this.fpsAccum = 0;
     this.fpsFrames = 0;
     const info = this.renderer.info.render;
+    const worldStats = this.terrain ? this.terrain.getStats() : null;
+    const archStats = this.architecture ? this.architecture.getStats() : null;
+    const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
     this.profilerEl.textContent =
-      `KBS M1 | FPS: ${this.fps.toFixed(1)} | Frame: ${this.drs.averageMs.toFixed(2)} ms\n` +
+      `KBS M2 | FPS: ${this.fps.toFixed(1)} | Frame: ${this.drs.averageMs.toFixed(2)} ms\n` +
       `DRS: ${this.drs.scale.toFixed(2)}x (${this.preset.autoDRS ? 'AUTO' : 'MANUAL'}) | ` +
       `Ratio: ${this.getEffectivePixelRatio().toFixed(2)} | Preset: ${this.presetName}\n` +
       `Calls: ${info.calls} | Tris: ${info.triangles} | Steps/f: ${this.fixedSteps}\n` +
-      `Sim: ${this.simTime.toFixed(1)}s | Input: ${this.input.gamepadConnected ? 'Gamepad' : 'KB/M'}`;
+      `Chunks: ${worldStats ? worldStats.activeChunks : 0} | Blades: ${worldStats ? worldStats.grassBlades : 0} | ` +
+      `Refl: ${worldStats ? worldStats.reflectionSize : 0}\n` +
+      `Colliders: ${archStats ? archStats.colliders : 0} | Puzzles: ${archStats ? archStats.puzzles : 0} | ` +
+      `Clues: ${archStats ? archStats.clues : 0}/5\n` +
+      `Realm: ${k ? k.nameEn : 'Open Sea'} | LUT: ${LUT_MOODS[this.lutMood].id} | ` +
+      `Input: ${this.input.gamepadConnected ? 'Gamepad' : 'KB/M'}`;
   }
 
   render(frameDt) {
-    if (this.contextLost || this.disposed) return;
+    if (this.contextLost || this.disposed || !this.worldReady) return;
+    this.updateCamera();
+    this.terrain.update(frameDt, this.camera, this.player.pos, this.architecture.state.subRealm);
+    this.architecture.update(frameDt, this.shared.uTime.value);
+    this.updateShadowFrustum();
+    this.updateHUD(frameDt);
+
+    this.renderer.info.reset();
+    if (this.preset.oceanReflections > 0) {
+      this.terrain.ocean.renderReflection(this.camera);
+    }
+    this.echoPass.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
+    this.echoPass.uniforms.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
+    this.echoPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
     this.composer.render(frameDt);
   }
 
@@ -721,6 +1143,7 @@ export class Engine {
     this.drs.update(nowMs);
 
     this.input.update(frameDt);
+    this.updateCameraLook();
     this.fixedSteps = 0;
     this.accumulator += frameDt;
     while (this.accumulator >= PHYSICS.fixedDt && this.fixedSteps < PHYSICS.maxSubSteps) {
@@ -736,7 +1159,7 @@ export class Engine {
   };
 
   start() {
-    if (this.running || this.disposed) return;
+    if (this.running || this.disposed || !this.worldReady) return;
     this.running = true;
     this.lastTime = performance.now();
     this.accumulator = 0;
@@ -760,6 +1183,9 @@ export class Engine {
     this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
 
     this.disposeComposer();
+    if (this.terrain) this.terrain.dispose();
+    if (this.architecture) this.architecture.dispose();
+    if (this.textures) this.textures.dispose();
     this.scene.traverse((object) => {
       if (object.geometry) object.geometry.dispose();
       if (object.material) {
@@ -793,11 +1219,11 @@ async function boot() {
   bootTitle.textContent = t('game_title');
   bootSubtitle.textContent = t('game_subtitle');
   startButton.textContent = t('btn_start_journey');
-  setBootStage(bootTrack, bootFill, bootStatus, 0.06, 'boot_loading');
+  setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[0].progress, BOOT_STAGES[0].statusKey);
 
   let engine;
   try {
-    engine = new Engine(canvas, profilerEl);
+    engine = new Engine(canvas, profilerEl, hudRoot);
   } catch (error) {
     bootStatus.textContent = String(error && error.message ? error.message : error);
     console.error('[KBS] Engine initialization failed:', error);
@@ -807,6 +1233,7 @@ async function boot() {
   window.__KBS__ = {
     engine,
     setPreset: (name) => engine.applyPreset(name),
+    setLutMood: (index) => engine.setLutMood(index),
     getStats: () => ({
       fps: engine.fps,
       averageMs: engine.drs.averageMs,
@@ -816,33 +1243,53 @@ async function boot() {
       fixedSteps: engine.fixedSteps,
       simTime: engine.simTime,
       drawCalls: engine.renderer.info.render.calls,
-      triangles: engine.renderer.info.render.triangles
+      triangles: engine.renderer.info.render.triangles,
+      world: engine.terrain ? engine.terrain.getStats() : null,
+      architecture: engine.architecture ? engine.architecture.getStats() : null
     }),
     dispose: () => engine.dispose()
   };
 
-  await yieldToBrowser();
-  // Verify deterministic noise primitives before heavier world stages arrive.
-  const noise = new SimplexNoise(0x5eed1234);
-  const sampleA = fbm2D(12.5, -4.25, 4, 2, 0.5, noise);
-  const sampleB = fbm2D(12.5, -4.25, 4, 2, 0.5, noise);
-  if (sampleA !== sampleB) throw new Error('Deterministic noise verification failed.');
-  worley2D(3.2, -1.7, 17);
-  setBootStage(bootTrack, bootFill, bootStatus, 0.34, 'boot_textures');
+  try {
+    await yieldToBrowser();
+    // Verify deterministic noise primitives before heavier world stages arrive.
+    const noise = new SimplexNoise(0x5eed1234);
+    const sampleA = fbm2D(12.5, -4.25, 4, 2, 0.5, noise);
+    const sampleB = fbm2D(12.5, -4.25, 4, 2, 0.5, noise);
+    if (sampleA !== sampleB) throw new Error('Deterministic noise verification failed.');
+    worley2D(3.2, -1.7, 17);
+    setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[1].progress, BOOT_STAGES[1].statusKey);
 
-  await yieldToBrowser();
-  setBootStage(bootTrack, bootFill, bootStatus, 0.62, 'boot_world');
-  engine.renderer.compile(engine.scene, engine.camera);
+    // Stage: 100% procedural PBR maps + 5-biome atlas + RTL Arabic signage.
+    await engine.loadTextures((fraction) => {
+      const p = BOOT_STAGES[1].progress + fraction *
+        (BOOT_STAGES[2].progress - BOOT_STAGES[1].progress);
+      setBootStage(bootTrack, bootFill, bootStatus, p, BOOT_STAGES[1].statusKey);
+    });
 
-  await yieldToBrowser();
-  setBootStage(bootTrack, bootFill, bootStatus, 0.84, 'boot_audio');
-  engine.resize();
-  engine.start();
+    // Stage: 4km heightfield, Gerstner ocean, instanced foliage, 5 kingdoms & puzzles.
+    setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[2].progress, BOOT_STAGES[2].statusKey);
+    await engine.loadWorld((fraction) => {
+      const p = BOOT_STAGES[2].progress + fraction *
+        (BOOT_STAGES[3].progress - BOOT_STAGES[2].progress);
+      setBootStage(bootTrack, bootFill, bootStatus, p, BOOT_STAGES[2].statusKey);
+    });
 
-  await yieldToBrowser();
-  setBootStage(bootTrack, bootFill, bootStatus, 1.0, 'btn_start_journey');
-  startButton.disabled = false;
-  startButton.focus();
+    await yieldToBrowser();
+    setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[3].progress, BOOT_STAGES[3].statusKey);
+    engine.renderer.compile(engine.scene, engine.camera);
+    engine.resize();
+    engine.start();
+
+    await yieldToBrowser();
+    setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[4].progress, BOOT_STAGES[4].statusKey);
+    startButton.disabled = false;
+    startButton.focus();
+  } catch (error) {
+    bootStatus.textContent = String(error && error.message ? error.message : error);
+    console.error('[KBS] World boot failed:', error);
+    return;
+  }
 
   const launch = () => {
     bootScreen.classList.add('is-hidden');
