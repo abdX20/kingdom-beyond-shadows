@@ -1,3 +1,56 @@
+# GAME BIBLE — KINGDOM BEYOND SHADOWS (مملكة ما وراء الظلال)
+**Master Narrative, Design & Technical Architecture Specification (Part 1 of 3 — Sections 1 to 4)**
+
+---
+
+## SECTION 1: CORE VISION, ARTISTIC PILLARS & ARABIC-FIRST TECHNICAL MANDATE
+
+### 1.1 Identity & Genre
+- **Title:** `Kingdom Beyond Shadows` / `مملكة ما وراء الظلال`
+- **Genre:** Third-Person Cinematic Open-World Action-Adventure, Narrative Mystery-RPG, Exploration & Environmental Puzzle Game.
+- **Platform & Runtime:** Native Desktop Web Browser via **Three.js (WebGL2)**, **Custom GLSL Shaders**, **HDR Post-Processing**, and **Procedural Web Audio API**.
+- **Zero-External-Assets Rule:** 100% of 3D geometry, PBR textures, normal/roughness maps, shaders, foliage, architectural structures, characters, UI iconography, and adaptive orchestral/ambient music must be **procedurally generated in code** with zero external URLs, zero missing assets, zero placeholder boxes, and zero console errors.
+
+### 1.2 Core Design Pillars
+1. **The Mystery of Erasure (Show, Never Spoil):** The world feels subtly *incomplete* — bridges leading to empty air, pedestals with scratched-out inscriptions, elders finishing sentences about places that do not exist on any map. Secrets unfold organically across 10 chapters; never expose core twists early.
+2. **Memory-Echo Exploration (Signature Mechanic):** Nader's innate power (**"بصيرة الأثر / Memory Echo"**) allows him to fracture the visual veil of ancient ruins, revealing ghostly blue-gold holographic reconstructions of events from 900 years ago, uncovering hidden doors, forgotten names, and environmental puzzle solutions.
+3. **Consequential Relationships & Reactive Dialogue:** Characters remember Nader's choices, tone, and secrets kept or revealed. Campfire talks, walking banter, and NPC tavern conversations dynamically update as chapters progress.
+4. **Data-Driven AAA Scale for Browser Delivery:** To support the studio-scale ambition (**10 Chapters, 5 Kingdoms, 30 Named Characters, 50 Main Quests, 100 Side Quests, 4 Endings**) cleanly inside a maintainable WebGL2 project, the engine MUST decouple all narrative, dialogue trees, quest states, codex lore entries, and world triggers into modular data registries (`quests_main_db.js`, `quests_side_db.js`, `dialogue_db.js`, `codex_db.js`, `locale_ar.js`). Act 1 and the Core Five-Kingdom Mainline Arc must be **100% fully playable end-to-end with full cinematic dialogue**, while the quest/dialogue architecture natively scales to house all 150 quests and 30 NPCs without structural rewrites.
+
+### 1.3 Strict Arabic Language, RTL & Narrative Styling Mandate
+- **Code & Documentation:** All source files, identifiers, comments, shaders, and developer debug logs (`F3`) are written in **English**.
+- **All Player-Facing Content:** 100% of subtitles, branching dialogues, quest journals, codex manuscripts, kingdom names, map pins, HUD gauges, tutorials, and menus MUST be rendered in **Arabic (`dir="rtl"`)**, pulled exclusively from a centralized localization module (`src/data/locale_ar.js`).
+- **Dual-Register Arabic Voice Direction (Critical for Authenticity):**
+  - *Casual / Grounded Register:* Everyday camaraderie between Nader and Rayan, village chatter, and market banter use warm, natural, expressive Arabic with light colloquial flavor where appropriate (preserving canonical lines like `«مين؟»`, `«شو بدك؟»`, `«الساعة لسه ما صارت سبعة!»`).
+  - *Cinematic / Literary Register:* Ancient prophecies, Oren's records, Murad's wisdom, Lian's scholarship, Guardian of Silence dialogues, and Arcadian politics use elevated, atmospheric Modern Standard Arabic (الفصحى السينمائية) with distinct cadence per speaker.
+- **Technical RTL & Canvas2D Rendering Rule:**
+  - All HTML/CSS UI containers MUST enforce `direction: rtl; text-align: right;` with clean Arabic system font fallbacks (`'Cairo', 'Tajawal', 'Segoe UI', 'Tahoma', sans-serif`).
+  - All in-world procedural text textures (stone inscriptions, tavern signs, clocktower plaques, floating subtitles) rendered via `Canvas2D` MUST set `ctx.direction = 'rtl'` and draw complete Arabic strings natively (never split character-by-character, preventing broken ligatures or reversed glyphs).
+
+---
+
+## SECTION 2: WORLD LORE, COSMOLOGY & THE FIVE KINGDOMS
+
+### 2.1 Cosmology — The Heart of Light & The Seven Minutes of Unmaking
+- **Before the Dimming (Age of Radiance):** For millennia, the five kingdoms lived beneath an unbroken luminous sky powered by **قلب النور (The Heart of Light)** — an ancient suspended celestial prism hovering above the capital of **أركاديا (Arcadia)**. Historians believed it was a gift of nature. In truth, it was an ancient **Inter-Dimensional Anchor** constructed by the First Civilization to siphon radiant energy from a parallel realm — **العالم السادس (The Sixth World)** — while holding sealed **الأبواب الخمسة (The Five Gates)** that separated the two realities.
+- **The Night the World Forgot (900 Years Ago):** The Heart of Light began destabilizing, threatening to tear reality apart. For **exactly seven minutes**, the sky went pitch black. When dim twilight finally returned, an entire sixth metropolis — the radiant bridge-city of **أور-نور (Or-Noor / المدينة المنسية)** — vanished completely from physical space *and* from the collective memory of every living soul across the five kingdoms.
+- **The Price of Memory:** The erasure was not an accident. To prevent a catastrophic collapse of the Five Gates, the ancient Keepers executed a forbidden ritual ("ختم النسيان / The Seal of Oblivion") that anchored the collapsing city *outside* time and wiped all memory of its existence so human grief and curiosity would never reopen the rift.
+- **Oren's Defiance (أورين):** The last Guardian of the vanished city refused to let the truth die completely. During the final seconds of the Seven Minutes, inside the Blue Spire, Oren smuggled a single infant across the closing threshold into the surviving world and carved a warning into the stone tower:
+  > **«عندما يعود الطفل الذي لا يتذكر اسمه، ستُفتح الأبواب الخمسة، وسيعرف العالم أن الظلام لم يكن عدوه الحقيقي قط.»**
+- **The Present Era (900 Years Later):** The sky no longer shines brightly; it rests in an eternal moody twilight — pale silver-indigo dawns, bruised amber dusks, and vast shadow-drenched nights. The Heart of Light in Arcadia flickers weakly, and strange "Memory Tremors" have begun shaking ruins across all five kingdoms.
+
+### 2.2 The Five Kingdoms (History, Culture, Architecture & Hidden Truths)
+
+| Kingdom (AR / EN) | Biome & Atmosphere | Culture & Governance | Signature Secret & Ancient Gate |
+| :--- | :--- | :--- | :--- |
+| **1. إيلورا (Elora)** | Colossal emerald-twilight forests, mist-veiled rivers, glowing fungal glades, Ash Village (`قرية الرماد`), ancient stone bridges, and the Eastern Cavern. | Communal herbalists, woodcarvers, and quiet storytellers who revere old trees and fear ringing bells after dusk. | **مكتبة الذكريات (Library of Memories)** & **برج الساعة (The Clocktower of the Fifth Bell)** — houses the **First Gate (باب الذاكرة)** and the buried subterranean outpost beneath the Eastern Cave. |
+| **2. فاريون (Varion)** | Jagged obsidian-and-snow peaks, howling blizzards, frozen waterfalls, glacial crevasses, and wind-carved watchtowers. | Stoic mountain clans and the surviving monastic order of the **حراس البوابة (Gatekeepers)** bound by oaths of silence and iron discipline. | **قلعة الحراس (Citadel of the Guardians)** — holds the **Second Gate (باب القسم)**, Oren's sealed chamber, and the truth about why the Guardians monitor Nader. |
+| **3. زاهير (Zahir)** | Endless dunes of pale gold and black star-sand, mirage-shrouded oases, wind-eroded monoliths, and deep subterranean sandstone canyons. | Nomadic astronomers, relic-traders, and glass-alchemists who navigate by the missing constellations where stars vanished 900 years ago. | **المدينة تحت الرمال (The Sunken City Beneath the Sands)** — relics of the First Civilization and the **Third Gate (باب الزمن)**, revealing that the Heart of Light was built, not born. |
+| **4. ميرافيل (Miravel)** | Storm-tossed twilight seas, jagged basalt archipelagos, bioluminescent coves, towering lighthouses, and the shrouded **البحر المحظور (Forbidden Sea)**. | Seafaring guilds, tide-smugglers, cartographers, and shipwrights haunted by ghost currents that pull vessels toward empty coordinates. | **السفينة التي لا تغرق (The Unsinkable Ship — "أثر الفجر")** — a phase-shifted ancient vessel anchored between realms holding the **Fourth Gate (باب العبور)** and logs of travelers from beyond the veil. |
+| **5. أركاديا (Arcadia)** | Monumental terraced marble-and-obsidian capital, suspended aqueducts, grand observatories, shadowed under-city catacombs, and the Spire of the Heart. | Rigid aristocratic **مجلس الشفق (Council of Dusk)**, scholars, spies, and armored Sentinels maintaining fragile order as the Heart of Light dims. | **حقيقة قلب النور (Truth of the Heart of Light)** — beneath the Grand Spire lies the **Fifth Gate (باب العيون الخمس)**, where the vanished city waits suspended in timeless twilight. |
+
+---
+
 SECTION 3: FULL 10-CHAPTER CAMPAIGN ARC, TWISTS & FOUR ENDINGS
 3.1 Master 10-Chapter Narrative Progression
 CHAPTER 1: الليلة التي نسيها العالم (The Night the World Forgot)
