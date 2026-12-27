@@ -735,6 +735,12 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
 
   const SCRATCH_FOG = new THREE.Color();
   const SCRATCH_TINT = new THREE.Color();
+  // THREE.Color has no Vector3 helpers; accumulate weighted RGB channels directly.
+  function accumulateWeightedColor(target, color, weight) {
+    target.r += color.r * weight;
+    target.g += color.g * weight;
+    target.b += color.b * weight;
+  }
   const FOG_COLORS = KINGDOMS.map((k) => new THREE.Color(k.fogColor));
   const GRASS_TINTS = [0x4b7450, 0x6b8891, 0x9c8552, 0x5b8d87, 0x7d8574]
     .map((hex) => new THREE.Color(hex));
@@ -746,7 +752,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     // Regional wind & fog color interpolation across kingdom borders.
     const w = biomeWeightsAt(camera.position.x, camera.position.z);
     SCRATCH_FOG.setHex(0x121c2d);
-    for (let i = 0; i < KINGDOMS.length; i++) SCRATCH_FOG.addScaledVector(FOG_COLORS[i], w[i]);
+    for (let i = 0; i < KINGDOMS.length; i++) {
+      accumulateWeightedColor(SCRATCH_FOG, FOG_COLORS[i], w[i]);
+    }
     if (subRealm === 'or_noor') SCRATCH_FOG.setHex(0x0d2036);
     shared.uFogColor.value.lerp(SCRATCH_FOG, clamp(dt * 1.8, 0, 1));
 
@@ -755,8 +763,10 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const angle = shared.uTime.value * 0.035 + w[1] * 0.9;
     shared.uWindDir.value.set(Math.cos(angle), Math.sin(angle)).normalize();
 
-    SCRATCH_TINT.copy(GRASS_TINTS[0]);
-    for (let i = 1; i < 5; i++) SCRATCH_TINT.addScaledVector(GRASS_TINTS[i], w[i]);
+    SCRATCH_TINT.setRGB(0, 0, 0);
+    for (let i = 0; i < 5; i++) {
+      accumulateWeightedColor(SCRATCH_TINT, GRASS_TINTS[i], w[i]);
+    }
     grassMaterial.uniforms.uGrassTint.value.lerp(SCRATCH_TINT, clamp(dt * 1.5, 0, 1));
     if (playerPos) shared.uPlayerPos.value.copy(playerPos);
 
