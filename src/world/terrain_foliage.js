@@ -225,7 +225,7 @@ function createWeatherShader(mode, colorA, colorB) {
         if (uMode == 0) soft = pow(soft, 1.8) * 0.28;
         else if (uMode == 2) soft = pow(soft, 1.2) * 0.55;
         else if (uMode == 4) soft = pow(soft, 1.5) * (0.7 + 0.3 * sin(uTime * 2.4 + vVariant * 31.0));
-        else soft = smoothstep(0.9, 0.15, abs(q.x)) * smoothstep(1.0, 0.2, abs(q.y));
+        else soft = (1.0 - smoothstep(0.15, 0.9, abs(q.x))) * (1.0 - smoothstep(0.2, 1.0, abs(q.y)));
         float a = soft * uOpacity * vFade;
         if (a < 0.008) discard;
         vec3 col = mix(uColorA, uColorB, vVariant);

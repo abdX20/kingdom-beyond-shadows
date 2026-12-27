@@ -92,17 +92,17 @@ export function createEchoVisionShader() {
 
             float dist = distance(wp, uEchoOrigin);
             float inside = 1.0 - smoothstep(uEchoRadius - 5.0, uEchoRadius + 1.5, dist);
-            float active = uEchoStrength * inside;
+            float echoActive = uEchoStrength * inside;
             float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
             vec3 indigo = mix(vec3(0.022, 0.030, 0.092), vec3(0.14, 0.20, 0.36), clamp(lum * 1.5, 0.0, 1.0));
-            color = mix(color, indigo, active * 0.62);
+            color = mix(color, indigo, echoActive * 0.62);
 
             // Fresnel edge-glow + animated vertical scan-shimmer on ancient matter.
             float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
             float scan = 0.5 + 0.5 * sin(wp.y * 4.1 - uTime * 6.0 + wp.x * 0.24);
             vec3 echoTint = mix(vec3(0.28, 0.88, 1.0), vec3(1.0, 0.78, 0.34), scan);
             float shimmer = smoothstep(0.65, 1.0, scan) * 0.35;
-            color += echoTint * active * (fres * 1.35 + shimmer * 0.4);
+            color += echoTint * echoActive * (fres * 1.35 + shimmer * 0.4);
 
             // Crisp expanding cyan-gold spherical resonance shell.
             float shell = exp(-pow((dist - uEchoRadius) / 2.8, 2.0)) * uEchoPulse;

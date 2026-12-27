@@ -113,14 +113,14 @@ uniform float uEchoPulse;
 vec3 kbsApplyEcho(vec3 color, vec3 worldPos, vec3 normal, vec3 viewDir, float ancientMask) {
   float dist = distance(worldPos, uEchoOrigin);
   float inside = 1.0 - smoothstep(uEchoRadius - 4.0, uEchoRadius + 1.5, dist);
-  float active = uEchoStrength * inside;
+  float echoActive = uEchoStrength * inside;
   float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
   vec3 indigo = mix(vec3(0.028, 0.038, 0.105), vec3(0.14, 0.21, 0.38), clamp(lum * 1.45, 0.0, 1.0));
-  vec3 graded = mix(color, indigo, active * 0.84);
+  vec3 graded = mix(color, indigo, echoActive * 0.84);
   float fres = pow(1.0 - max(dot(normal, viewDir), 0.0), 3.0);
   float shimmer = 0.5 + 0.5 * sin(worldPos.y * 3.4 - uTime * 5.2 + worldPos.x * 0.31 + worldPos.z * 0.27);
   vec3 ancient = mix(vec3(0.26, 0.88, 1.0), vec3(1.0, 0.78, 0.34), shimmer) * (0.45 + fres * 1.75);
-  graded += ancient * active * clamp(ancientMask + fres * 0.22, 0.0, 1.6);
+  graded += ancient * echoActive * clamp(ancientMask + fres * 0.22, 0.0, 1.6);
   float shell = exp(-pow((dist - uEchoRadius) / 2.6, 2.0)) * uEchoPulse;
   graded += mix(vec3(0.32, 0.90, 1.0), vec3(1.0, 0.76, 0.32), fres) * shell * 2.0;
   return graded;
@@ -265,7 +265,7 @@ export function createSkyMaterial(shared) {
         col += heartCol * (core + prism + halo + rays) * uHeartIntensity * flicker;
 
         // Ground haze ties the dome into the regional fog color.
-        col = mix(col, uFogColor, smoothstep(0.03, -0.16, elev) * 0.72);
+        col = mix(col, uFogColor, (1.0 - smoothstep(-0.16, 0.03, elev)) * 0.72);
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -371,7 +371,7 @@ function buildGerstnerGLSL() {
     const w = GERSTNER_WAVES[i];
     const k = (Math.PI * 2) / w.wavelength;
     const c = Math.sqrt(GRAVITY / k) * w.speed;
-    parts.push(`  gerstner(vec2(${w.dx.toFixed(5)}, ${w.dz.toFixed(5)}), ${w.amplitude.toFixed(5)}, ${w.q.toFixed(5)}, ${k.toFixed(6)}, ${c.toFixed(6)}, p, uTime, disp, tangent, binormal);`);
+    parts.push(`  gerstner(vec2(${w.dx.toFixed(5)}, ${w.dz.toFixed(5)}), ${w.amplitude.toFixed(5)}, ${w.q.toFixed(5)}, ${k.toFixed(6)}, ${c.toFixed(6)}, xz, uTime, disp, tangent, binormal);`);
   }
   return parts.join('\n');
 }
@@ -568,6 +568,7 @@ export function createGrassMaterial(shared) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform vec3 uGrassTint;
+      ${GLSL_COMMON}
       ${GLSL_ECHO}
 
       void main() {
@@ -631,6 +632,7 @@ export function createCanopyMaterial(shared, tint = 0x35563b) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform vec3 uCanopyTint;
+      ${GLSL_COMMON}
       ${GLSL_ECHO}
       void main() {
         vec3 N = normalize(vNormal);
