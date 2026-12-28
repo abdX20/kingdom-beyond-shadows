@@ -41,18 +41,16 @@ import {
 } from './core/shaders_echo_fx.js';
 import { createTerrainSystem } from './world/terrain_foliage.js';
 import { createArchitectureSystem } from './world/architecture_puzzles.js';
-import { t } from './data/locale_ar.js';
+import { createCharacterRig } from './gameplay/character_rigs.js';
+import { createPlayerController } from './gameplay/player_controller.js';
+import { createCombatAndGadgets } from './gameplay/combat_gadgets.js';
+import { createAIDirector } from './ai/npc_enemy_ai.js';
+import { t, LOCALE_AR } from './data/locale_ar.js';
 
 // Module-scope scratch objects: never allocate inside requestAnimationFrame.
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
-const SCRATCH_FORWARD = new THREE.Vector3();
-const SCRATCH_RIGHT = new THREE.Vector3();
-const SCRATCH_MOVE = new THREE.Vector3();
 const SCRATCH_ECHO = new THREE.Vector3();
 const SCRATCH_INTERACT = new THREE.Vector3();
-const SCRATCH_CAM_DIR = new THREE.Vector3();
-const SCRATCH_CAM_TARGET = new THREE.Vector3();
-const SCRATCH_CAM_LOOK = new THREE.Vector3();
 const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
 // Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
@@ -66,8 +64,15 @@ const INTERACT_NAMES = Object.freeze({
   burhan: 'char_burhan',
   karim_observatory: 'char_karim',
   captain_tariq: 'char_tariq',
-  dana_loft: 'char_dana'
+  dana_loft: 'char_dana',
+  nader_cottage: 'char_nader',
+  oren_chamber: 'char_silence'
 });
+
+// Returns a translated string only when the key exists in the frozen locale.
+function safeT(key, vars = null) {
+  return key && LOCALE_AR[key] ? t(key, vars) : null;
+}
 
 function yieldToBrowser() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -425,6 +430,8 @@ export class Engine {
     this.echoPulse = 0;
     this.echoTimer = 0;
     this.echoElapsed = 0;
+    this.echoCooldown = 0;
+    this.echoActiveRadius = COMBAT.echoRadius;
     this.lutMood = 0;
     this.hudUpdateAccum = 0;
     this.lastToast = '';
@@ -466,6 +473,10 @@ export class Engine {
       inWater: false,
       feetY: 38
     };
+    this.playerController = null;
+    this.combat = null;
+    this.ai = null;
+    this.hudMeters = null;
 
     this._initRenderer();
     this._initScene();
@@ -577,55 +588,118 @@ export class Engine {
     this.architecture.applyPreset(this.preset);
     onProgress(1.0);
 
-    // Nader's procedural hero avatar with PBR cloak & Five-Eyed Pendant.
-    const avatar = new THREE.Group();
-    avatar.name = 'KBS_Nader';
-    const cloak = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.34, 0.98, 4, 10),
-      this.textures.materials.nader_cloak
-    );
-    cloak.position.y = 0.88;
-    cloak.castShadow = true;
-    avatar.add(cloak);
-    const hood = new THREE.Mesh(
-      new THREE.SphereGeometry(0.29, 10, 8),
-      this.textures.materials.nader_cloak
-    );
-    hood.position.y = 1.62;
-    hood.castShadow = true;
-    avatar.add(hood);
-    const pendant = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.12, 0),
-      this.textures.materials.five_eyed_pendant
-    );
-    pendant.position.set(-0.2, 1.32, -0.22);
-    avatar.add(pendant);
-    const blade = new THREE.Mesh(
-      new THREE.BoxGeometry(0.06, 0.95, 0.14),
-      this.textures.materials.twilight_blade
-    );
-    blade.position.set(0.38, 0.9, -0.14);
-    blade.rotation.z = -0.2;
-    avatar.add(blade);
-    this.player.avatar = avatar;
-    this.player.pendant = pendant;
-    this.scene.add(avatar);
+    // Milestone 3: articulated procedural rigs + third-person controller,
+    // combat/gadgets, companions, landmark NPCs, enemies and boss AI.
+    this.playerController = createPlayerController({
+      terrain: this.terrain,
+      spatialHash3D: this.spatialHash3D,
+      camera: this.camera,
+      scene: this.scene
+    });
+    this.player = this.playerController.player;
+    const naderRig = createCharacterRig('nader', this.textures);
+    this.playerController.setRig(naderRig);
+    this.player.pendant = naderRig.pendant;
+
+    this.combat = createCombatAndGadgets({
+      scene: this.scene,
+      shared: this.shared,
+      playerController: this.playerController,
+      world: { terrain: this.terrain },
+      architecture: this.architecture,
+      onToast: (msg) => this.showToast(msg),
+      onEcho: (origin, radius, opts) => {
+        if (opts && opts.kind === 'bell') {
+          SCRATCH_ECHO.copy(origin);
+          this.chromaticPulse.value = 0.45;
+          this.architecture.onEchoPulse(SCRATCH_ECHO, radius);
+        } else {
+          this.triggerEcho(origin, radius);
+        }
+      }
+    });
+    this.ai = createAIDirector({
+      scene: this.scene,
+      terrain: this.terrain,
+      textures: this.textures,
+      architecture: this.architecture,
+      combat: this.combat,
+      onToast: (msg) => this.showToast(msg)
+    });
+
+    this._initHudMeters();
 
     // Start beside Nader's cottage in Ash Village (Elora).
     const startX = -1180, startZ = -350;
-    const ground = this.terrain.heightAt(startX, startZ);
-    this.player.pos.set(startX, ground + PHYSICS.eyeHeight, startZ);
-    this.player.feetY = ground;
-    this.player.vel.set(0, 0, 0);
-    this.player.onGround = true;
+    this.playerController.snapToTerrain(startX, startZ);
     this.player.yaw = 1.9;
-    this.player.pitch = 0.14;
+    this.player.pitch = 0.16;
     this.shared.uPlayerPos.value.copy(this.player.pos);
     this.shared.uEchoOrigin.value.copy(this.player.pos);
-    this.updateCamera();
+    this.playerController.updateCamera(PHYSICS.fixedDt, this.camera, this.terrain);
     this.worldReady = true;
     this.applyPreset(this.presetName);
     this.resize();
+  }
+
+  _initHudMeters() {
+    if (!this.hudRoot) return;
+    let bar = this.hudRoot.querySelector('#hud-meters');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'hud-meters';
+      bar.className = 'hud-panel';
+      bar.dir = 'rtl';
+      bar.style.cssText = 'position:fixed;bottom:18px;right:18px;min-width:210px;padding:10px 14px;font:12px Cairo,Tahoma,sans-serif;color:#f2d79f;background:rgba(12,18,30,.72);border:1px solid rgba(217,178,106,.35);border-radius:10px;display:flex;flex-direction:column;gap:5px;pointer-events:none;';
+      this.hudRoot.appendChild(bar);
+    }
+    this.hudMeters = bar;
+    const row = (labelKey, color) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;align-items:center;gap:8px;direction:rtl;';
+      const label = document.createElement('span');
+      label.textContent = t(labelKey);
+      label.style.cssText = 'width:86px;text-align:right;';
+      const track = document.createElement('div');
+      track.style.cssText = 'flex:1;height:7px;background:rgba(255,255,255,.12);border-radius:4px;overflow:hidden;';
+      const fill = document.createElement('div');
+      fill.style.cssText = 'height:100%;width:100%;background:' + color + ';border-radius:4px;transition:width .08s linear;';
+      track.appendChild(fill);
+      wrap.appendChild(label);
+      wrap.appendChild(track);
+      this.hudMeters.appendChild(wrap);
+      return fill;
+    };
+    this.meterHealth = row('hud_health', 'linear-gradient(90deg,#a63b3b,#e06b5a)');
+    this.meterStamina = row('hud_stamina', 'linear-gradient(90deg,#b28a3a,#e6c678)');
+    this.meterFocus = row('hud_focus', 'linear-gradient(90deg,#3d7fb0,#7fe6ff)');
+    this.meterGadget = document.createElement('div');
+    this.meterGadget.style.cssText = 'margin-top:3px;font-size:11px;color:#d9b26a;text-align:right;';
+    this.hudMeters.appendChild(this.meterGadget);
+    this.meterPrompt = document.createElement('div');
+    this.meterPrompt.style.cssText = 'margin-top:2px;font-size:11px;color:#7fe6ff;text-align:right;';
+    this.hudMeters.appendChild(this.meterPrompt);
+  }
+
+  formatInteractLabel(interact) {
+    if (!interact || !interact.labelKey) return '';
+    const nameKey = INTERACT_NAMES[interact.id];
+    const label = nameKey
+      ? safeT(interact.labelKey, { name: t(nameKey) })
+      : safeT(interact.labelKey, { count: 5 }) || safeT(interact.labelKey);
+    if (!label) return '';
+    return label.includes('{') ? t('hud_interact') : label;
+  }
+
+  updateMeterDOM(prompt) {
+    if (!this.meterHealth || !this.player || !this.combat) return;
+    this.meterHealth.style.width = (clamp(this.player.health / this.player.maxHealth, 0, 1) * 100).toFixed(1) + '%';
+    this.meterStamina.style.width = (clamp(this.player.stamina / this.player.maxStamina, 0, 1) * 100).toFixed(1) + '%';
+    this.meterFocus.style.width = (clamp(this.player.focus / this.player.maxFocus, 0, 1) * 100).toFixed(1) + '%';
+    const g = this.combat.getEquipped();
+    const cd = this.combat.state.cooldowns[this.combat.state.equipped];
+    this.meterGadget.textContent = t(g.nameKey) + (cd > 0.05 ? ' [' + cd.toFixed(1) + 's]' : '');
+    this.meterPrompt.textContent = prompt || '';
   }
 
   disposeComposer() {
@@ -787,6 +861,8 @@ export class Engine {
   triggerEcho(origin, radius = COMBAT.echoRadius) {
     this.echoTimer = COMBAT.echoDuration;
     this.echoElapsed = 0;
+    this.echoActiveRadius = radius;
+    this.echoCooldown = COMBAT.echoCooldown;
     this.echoPulse = 1.0;
     this.chromaticPulse.value = 1.0;
     this.shared.uEchoOrigin.value.copy(origin);
@@ -801,76 +877,33 @@ export class Engine {
 
   updateCameraLook() {
     const delta = this.input.consumeMouseDelta(SCRATCH_MOUSE_DELTA);
-    this.player.yaw += delta.x * CAMERA.mouseSensitivity + this.input.padCameraX;
-    this.player.pitch = clamp(
-      this.player.pitch - delta.y * CAMERA.mouseSensitivity - this.input.padCameraY,
-      -0.82, 0.85
-    );
-  }
-
-  _canOccupy(x, feetY, z) {
-    const r = PHYSICS.playerRadius;
-    const h = PHYSICS.playerHeight;
-    if (this.terrain.heightAt(x, z) > feetY + PHYSICS.stepHeight + 0.35 &&
-        this.player.onGround) {
-      return false;
-    }
-    const list = this.spatialHash3D.queryBox(
-      x - r - 0.5, feetY + PHYSICS.stepHeight * 0.6, z - r - 0.5,
-      x + r + 0.5, feetY + h, z + r + 0.5, this.colliderScratch
-    );
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      if (!c.active) continue;
-      if (feetY >= c.maxY - PHYSICS.stepHeight || feetY + h <= c.minY) continue;
-      const cx = clamp(x, c.minX, c.maxX);
-      const cz = clamp(z, c.minZ, c.maxZ);
-      const dx = x - cx;
-      const dz = z - cz;
-      if (dx * dx + dz * dz < r * r) return false;
-    }
-    return true;
-  }
-
-  _resolveColliders(x, feetY, z) {
-    const r = PHYSICS.playerRadius;
-    const h = PHYSICS.playerHeight;
-    let px = x, pz = z;
-    const list = this.spatialHash3D.queryBox(
-      px - r - 0.5, feetY + PHYSICS.stepHeight * 0.6, pz - r - 0.5,
-      px + r + 0.5, feetY + h, pz + r + 0.5, this.colliderScratch
-    );
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      if (!c.active) continue;
-      if (feetY >= c.maxY - PHYSICS.stepHeight || feetY + h <= c.minY) continue;
-      const cx = clamp(px, c.minX, c.maxX);
-      const cz = clamp(pz, c.minZ, c.maxZ);
-      const dx = px - cx;
-      const dz = pz - cz;
-      const d2 = dx * dx + dz * dz;
-      if (d2 >= r * r) continue;
-      if (d2 > 1e-6) {
-        const d = Math.sqrt(d2);
-        const push = (r - d) / d;
-        px += dx * push;
-        pz += dz * push;
-      } else {
-        const left = Math.abs(px - c.minX);
-        const right = Math.abs(c.maxX - px);
-        const front = Math.abs(pz - c.minZ);
-        const back = Math.abs(c.maxZ - pz);
-        const min = Math.min(left, right, front, back);
-        if (min === left) px = c.minX - r;
-        else if (min === right) px = c.maxX + r;
-        else if (min === front) pz = c.minZ - r;
-        else pz = c.maxZ + r;
-      }
-    }
-    return { x: px, z: pz };
+    this.playerController.setLookDelta(delta.x, delta.y);
+    this.playerController.setLookFromPad(this.input.padCameraX, this.input.padCameraY);
   }
 
   handleInteract() {
+    if (!this.playerController.canInteract()) return null;
+    // Disembark / board the Miravel skiff via Captain Tariq or Dana.
+    if (this.playerController.player.sailing) {
+      this.playerController.setSailing(false);
+      this.playerController.consumeInteract();
+      this.showToast(t('hud_save_success'));
+      return { type: 'disembark' };
+    }
+    // NPC interaction takes priority over environmental interactables.
+    if (this.ai) {
+      const npc = this.ai.nearestNpc(this.player.pos, this.player.feetY + 1.2, COMBAT.interactRange);
+      if (npc) {
+        this.playerController.consumeInteract();
+        if (npc.id === 'captain_tariq') {
+          this.playerController.setSailing(true);
+          this.showToast(t('hud_sail'));
+        } else {
+          this.ai.interactNpc(npc);
+        }
+        return npc;
+      }
+    }
     if (!this.architecture) return null;
     const p = SCRATCH_INTERACT.set(
       this.player.pos.x,
@@ -879,6 +912,7 @@ export class Engine {
     );
     const result = this.architecture.interactNearest(p, COMBAT.interactRange);
     if (!result) return null;
+    this.playerController.consumeInteract();
     if (typeof result === 'string') {
       this.showToast(result);
       return result;
@@ -890,15 +924,68 @@ export class Engine {
       this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
     } else if (result.type === 'fifthBell') {
       this.chromaticPulse.value = 0.7;
-      this.showToast(result.message);
+      this.showToast(result.message || t('q_sq001_obj2'));
     } else if (result.type === 'fifthGate') {
       this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
-    } else if (result.type === 'puzzleSolved' || result.type === 'gate') {
-      this.showToast(result.message || t('hud_quest_updated', { objective: result.id }));
+    } else if (result.type === 'puzzleSolved') {
+      this.showToast(t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
+    } else if (result.type === 'secretReveal') {
+      this.chromaticPulse.value = 0.8;
+      this.showToast(t('hud_codex_unlocked', { title: safeT(result.id) || t('hud_active_quest') }));
     } else if (result.type === 'codex') {
-      this.showToast(t('hud_codex_unlocked', { title: t(result.id) }));
+      this.showToast(t('hud_codex_unlocked', { title: safeT(result.id) || t('hud_active_quest') }));
+    } else if (result.type === 'npc') {
+      if (result.sail || result.id === 'captain_tariq') {
+        this.playerController.setSailing(true);
+        this.showToast(t('hud_sail'));
+      } else if (this.ai) {
+        this.ai.speak(result.id);
+      }
+    } else if (result.light || (typeof result.id === 'string' && result.id.startsWith('campfire_'))) {
+      this.player.health = this.player.maxHealth;
+      this.player.stamina = this.player.maxStamina;
+      this.player.focus = this.player.maxFocus;
+      this.showToast(t('hud_save_success'));
+    } else if (result.type === 'story') {
+      this.showToast(t('hud_codex_unlocked', { title: t('poi_ash_village') }));
+    } else if (result.type === 'gate') {
+      this.showToast(result.message || t('hud_quest_updated', { objective: t('hud_active_quest') }));
+    } else if (result.type === 'bell' || result.type === 'chime' || result.type === 'puzzle') {
+      this.showToast(t('hud_quest_updated', { objective: t('hud_active_quest') }));
+    } else {
+      const label = this.formatInteractLabel(result);
+      if (label) this.showToast(label);
     }
     return result;
+  }
+
+  toggleLockOn() {
+    if (!this.ai || !this.playerController) return;
+    const p = this.player;
+    const enemies = this.ai.enemies;
+    if (p.lockOn) {
+      // cycle targets
+      let idx = enemies.indexOf(p.lockTarget);
+      let chosen = null;
+      for (let i = 1; i <= enemies.length; i++) {
+        const e = enemies[(idx + i) % enemies.length];
+        if (e && e.alive && e.position.distanceTo(p.pos) < COMBAT.lockOnRange) { chosen = e; break; }
+      }
+      p.lockTarget = chosen;
+      if (!chosen) p.lockOn = false;
+      else this.showToast(safeT(chosen.nameKey) || t('hud_interact'));
+      return;
+    }
+    let best = null, bestD = COMBAT.lockOnRange;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.alive) continue;
+      const d = e.position.distanceTo(p.pos);
+      if (d < bestD) { bestD = d; best = e; }
+    }
+    p.lockTarget = best;
+    p.lockOn = best !== null;
+    if (best) this.showToast(safeT(best.nameKey) || t('hud_interact'));
   }
 
   fixedUpdate(dt) {
@@ -906,24 +993,47 @@ export class Engine {
     this.shared.uTime.value = this.simTime;
     if (!this.worldReady) return;
 
-    if (this.input.pressedAction(ACTIONS.echoVision) ||
-        this.input.pressedAction(ACTIONS.memoryBurst)) {
-      SCRATCH_ECHO.set(
-        this.player.pos.x,
-        this.player.feetY + 1.15,
-        this.player.pos.z
-      );
-      this.triggerEcho(SCRATCH_ECHO,
-        this.input.pressedAction(ACTIONS.memoryBurst)
-          ? COMBAT.memoryBurstRadius : COMBAT.echoRadius);
+    this.echoCooldown = Math.max(0, this.echoCooldown - dt);
+    const interactResult = this.input.pressedAction(ACTIONS.interact) ? this.handleInteract() : null;
+    // E doubles as Memory-Burst and contextual Interact: burst only when nothing was interacted with.
+    const echoPressed = this.input.pressedAction(ACTIONS.echoVision);
+    const burstPressed = this.input.pressedAction(ACTIONS.memoryBurst) && !interactResult;
+    if (echoPressed || burstPressed) {
+      const cost = burstPressed ? COMBAT.memoryBurstFocusCost : COMBAT.echoFocusCost;
+      if (this.echoCooldown > 0 || this.player.focus < cost) {
+        this.showToast(t('hud_echo_ready'));
+      } else {
+        this.player.focus = Math.max(0, this.player.focus - cost);
+        SCRATCH_ECHO.set(this.player.pos.x, this.player.feetY + 1.15, this.player.pos.z);
+        this.triggerEcho(SCRATCH_ECHO, burstPressed ? COMBAT.memoryBurstRadius : COMBAT.echoRadius);
+        if (burstPressed && this.ai) {
+          for (let i = 0; i < this.ai.enemies.length; i++) {
+            const e = this.ai.enemies[i];
+            if (e.alive && e.position.distanceTo(this.player.pos) <= COMBAT.memoryBurstRadius) {
+              e.takeDamage(COMBAT.memoryBurstDamage, this.player.pos, { stagger: 0.8 });
+            }
+          }
+        }
+      }
     }
-    if (this.input.pressedAction(ACTIONS.interact)) this.handleInteract();
+    // Right-click is also mapped to Heavy Cleave / Use Gadget in config; Tab alone cycles lock-on.
+    if (this.input.pressedAction(ACTIONS.lockOn) && !this.input.pressedAction(ACTIONS.useGadget)) {
+      this.toggleLockOn();
+    }
+    if (this.input.pressedAction(ACTIONS.heal)) {
+      this.player.health = Math.min(this.player.maxHealth, this.player.health + 30);
+      this.showToast(t('hud_health'));
+    }
+    if (this.input.pressedAction(ACTIONS.focusTonic)) {
+      this.player.focus = Math.min(this.player.maxFocus, this.player.focus + 35);
+      this.showToast(t('hud_focus'));
+    }
     if (this.input.pressedAction(ACTIONS.profiler) && this.profilerEl !== null) {
       this.profilerEl.hidden = !this.profilerEl.hidden;
       if (!this.profilerEl.hidden) this.fpsAccum = PROFILER_INTERVAL;
     }
     for (let i = 0; i < 4; i++) {
-      if (this.input.pressedAction(ACTIONS[`gadget${i + 1}`])) this.setLutMood(i);
+      if (this.input.pressedAction(ACTIONS['gadget' + (i + 1)])) this.setLutMood(i);
     }
 
     // Echo Vision spherical wave + interactive grass impulse envelope.
@@ -932,7 +1042,7 @@ export class Engine {
       this.echoElapsed += dt;
       const expand = clamp(this.echoElapsed / 1.15, 0, 1);
       const fade = clamp(this.echoTimer / 1.25, 0, 1);
-      this.shared.uEchoRadius.value = Math.max(0.5, COMBAT.echoRadius * expand);
+      this.shared.uEchoRadius.value = Math.max(0.5, this.echoActiveRadius * expand);
       this.shared.uEchoStrength.value = smoothstep(0, 0.32, this.echoElapsed) * fade;
       this.shared.uEchoPulse.value = (1 - expand) * 0.9;
     } else {
@@ -943,120 +1053,18 @@ export class Engine {
     this.chromaticPulse.value = Math.max(0, this.chromaticPulse.value - dt * 2.2);
     this.shared.uImpulseStrength.value = Math.max(0, this.shared.uImpulseStrength.value - dt * 1.4);
 
-    // Horizontal locomotion relative to camera yaw.
-    const p = this.player;
-    const yaw = p.yaw;
-    SCRATCH_FORWARD.set(Math.sin(yaw), 0, -Math.cos(yaw));
-    SCRATCH_RIGHT.set(Math.cos(yaw), 0, Math.sin(yaw));
-    const move = SCRATCH_MOVE.set(0, 0, 0)
-      .addScaledVector(SCRATCH_FORWARD, this.input.moveY)
-      .addScaledVector(SCRATCH_RIGHT, this.input.moveX);
-    if (move.lengthSq() > 1) move.normalize();
+    const slowFactor = this.combat.getSlowMoFactor();
+    const simDt = dt * slowFactor;
+    this.playerController.update(simDt, this.input, this.colliderScratch);
+    this.combat.update(simDt, this.input, this.ai ? this.ai.enemies : [], this.simTime);
+    if (this.ai) this.ai.update(simDt, this.player, this.input);
 
-    const feetBefore = p.feetY;
-    const groundBefore = this.terrain.heightAt(p.pos.x, p.pos.z);
-    const waterHere = WORLD.seaLevel +
-      this.terrain.gerstnerHeight(p.pos.x, p.pos.z, this.simTime);
-    p.inWater = waterHere > groundBefore + 0.9 && feetBefore < waterHere - 0.1;
-
-    const crouching = this.input.heldAction(ACTIONS.crouch);
-    const sprinting = this.input.heldAction(ACTIONS.sprint) && !crouching && !p.inWater;
-    const maxSpeed = p.inWater ? PHYSICS.swimSpeed
-      : (crouching ? PHYSICS.crouchSpeed : (sprinting ? PHYSICS.sprintSpeed : PHYSICS.walkSpeed));
-    const accel = p.onGround || p.inWater ? PHYSICS.acceleration
-      : PHYSICS.acceleration * PHYSICS.airControl;
-    const desiredX = move.x * maxSpeed;
-    const desiredZ = move.z * maxSpeed;
-    p.vel.x += clamp(desiredX - p.vel.x, -accel * dt, accel * dt);
-    p.vel.z += clamp(desiredZ - p.vel.z, -accel * dt, accel * dt);
-    if (move.lengthSq() < 0.001 && (p.onGround || p.inWater)) {
-      const friction = Math.max(0, 1 - PHYSICS.groundFriction * dt);
-      p.vel.x *= friction;
-      p.vel.z *= friction;
-    }
-
-    const nx = p.pos.x + p.vel.x * dt;
-    const nz = p.pos.z + p.vel.z * dt;
-    if (this._canOccupy(nx, p.feetY, nz)) {
-      p.pos.x = nx;
-      p.pos.z = nz;
-    } else if (this._canOccupy(nx, p.feetY, p.pos.z)) {
-      p.pos.x = nx;
-      p.vel.z = 0;
-    } else if (this._canOccupy(p.pos.x, p.feetY, nz)) {
-      p.pos.z = nz;
-      p.vel.x = 0;
-    } else {
-      p.vel.x = 0;
-      p.vel.z = 0;
-    }
-
-    const pushed = this._resolveColliders(p.pos.x, p.feetY, p.pos.z);
-    p.pos.x = pushed.x;
-    p.pos.z = pushed.z;
-
-    const ground = this.terrain.heightAt(p.pos.x, p.pos.z);
-    const water = WORLD.seaLevel +
-      this.terrain.gerstnerHeight(p.pos.x, p.pos.z, this.simTime);
-    p.inWater = water > ground + 0.9 && p.feetY < water - 0.1;
-
-    if (p.inWater) {
-      p.vel.y += PHYSICS.buoyancy * dt * 1.6;
-      if (this.input.heldAction(ACTIONS.jump)) p.vel.y += PHYSICS.buoyancy * dt * 2.4;
-      p.vel.y *= Math.max(0, 1 - PHYSICS.waterDrag * dt);
-      p.vel.y = clamp(p.vel.y, -8, 6);
-      p.feetY += p.vel.y * dt;
-      const buoyantFloor = Math.max(ground, water - 1.35);
-      if (p.feetY < buoyantFloor) {
-        p.feetY = buoyantFloor;
-        p.vel.y = Math.max(0, p.vel.y);
-      }
-      if (p.feetY > water - 0.95) {
-        p.feetY = water - 0.95;
-        p.vel.y = Math.min(0, p.vel.y);
-      }
-      p.onGround = false;
-    } else {
-      if (p.onGround && this.input.pressedAction(ACTIONS.jump)) {
-        p.vel.y = PHYSICS.jumpVelocity;
-        p.onGround = false;
-      }
-      p.vel.y = Math.max(PHYSICS.terminalVelocity, p.vel.y + PHYSICS.gravity * dt);
-      p.feetY += p.vel.y * dt;
-      if (p.feetY <= ground) {
-        p.feetY = ground;
-        p.vel.y = 0;
-        p.onGround = true;
-      } else if (p.feetY > ground + 0.15) {
-        p.onGround = false;
-      }
-    }
-
-    p.pos.y = p.feetY + (crouching ? PHYSICS.playerHeight * 0.62 : PHYSICS.eyeHeight);
-    this.shared.uPlayerPos.value.copy(p.pos);
-    this.player.avatar.position.set(p.pos.x, p.feetY, p.pos.z);
-    this.player.avatar.rotation.y = -yaw;
-    this.player.pendant.rotation.y = this.simTime * 1.7;
+    this.shared.uPlayerPos.value.copy(this.player.pos);
+    if (this.player.pendant) this.player.pendant.rotation.y = this.simTime * 1.7;
   }
 
   updateCamera() {
-    const p = this.player;
-    const cp = Math.cos(p.pitch);
-    SCRATCH_CAM_DIR.set(
-      Math.sin(p.yaw) * cp,
-      Math.sin(p.pitch) + 0.10,
-      -Math.cos(p.yaw) * cp
-    ).normalize();
-    SCRATCH_CAM_TARGET.set(p.pos.x, p.feetY + PHYSICS.eyeHeight + 0.18, p.pos.z);
-    this.camera.position.copy(SCRATCH_CAM_TARGET)
-      .addScaledVector(SCRATCH_CAM_DIR, -CAMERA.distance);
-    this.camera.position.addScaledVector(SCRATCH_RIGHT.set(Math.cos(p.yaw), 0, Math.sin(p.yaw)),
-      CAMERA.shoulderOffset);
-    const minY = this.terrain.heightAt(this.camera.position.x, this.camera.position.z) + 1.1;
-    if (this.camera.position.y < minY) this.camera.position.y = minY;
-    SCRATCH_CAM_LOOK.copy(SCRATCH_CAM_TARGET).addScaledVector(SCRATCH_CAM_DIR, 20);
-    this.camera.lookAt(SCRATCH_CAM_LOOK);
-    this.camera.updateMatrixWorld(true);
+    this.playerController.updateCamera(PHYSICS.fixedDt, this.camera, this.terrain);
   }
 
   updateShadowFrustum() {
@@ -1076,19 +1084,16 @@ export class Engine {
       ? t('hud_echo_active') : t('hud_echo_ready');
     this.hudKingdomChip.textContent = `${k ? k.nameAr : t('map_title')}  ·  ${echo}`;
 
-    if (this.architecture) {
+    let prompt = this.ai ? this.ai.currentPrompt : '';
+    if (!prompt && this.architecture && !this.playerController.player.sailing) {
       const interact = this.architecture.peekNearest(
         SCRATCH_INTERACT.set(this.player.pos.x, this.player.feetY + 1.2, this.player.pos.z),
         COMBAT.interactRange
       );
-      if (interact && interact.labelKey) {
-        const nameKey = INTERACT_NAMES[interact.id];
-        const label = nameKey
-          ? t(interact.labelKey, { name: t(nameKey) })
-          : t(interact.labelKey, { count: 5 });
-        this.showToast(label.includes('{') ? t('hud_interact') : label);
-      }
+      prompt = this.formatInteractLabel(interact);
     }
+    if (this.playerController && this.playerController.player.sailing) prompt = t('hud_sail');
+    this.updateMeterDOM(prompt);
   }
 
   updateProfiler(frameDt) {
@@ -1104,7 +1109,7 @@ export class Engine {
     const archStats = this.architecture ? this.architecture.getStats() : null;
     const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
     this.profilerEl.textContent =
-      `KBS M2 | FPS: ${this.fps.toFixed(1)} | Frame: ${this.drs.averageMs.toFixed(2)} ms\n` +
+      `KBS M3 | FPS: ${this.fps.toFixed(1)} | Frame: ${this.drs.averageMs.toFixed(2)} ms\n` +
       `DRS: ${this.drs.scale.toFixed(2)}x (${this.preset.autoDRS ? 'AUTO' : 'MANUAL'}) | ` +
       `Ratio: ${this.getEffectivePixelRatio().toFixed(2)} | Preset: ${this.presetName}\n` +
       `Calls: ${info.calls} | Tris: ${info.triangles} | Steps/f: ${this.fixedSteps}\n` +
@@ -1189,6 +1194,9 @@ export class Engine {
     this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
 
     this.disposeComposer();
+    if (this.combat) this.combat.dispose();
+    if (this.ai) this.ai.dispose();
+    if (this.playerController) this.playerController.dispose();
     if (this.terrain) this.terrain.dispose();
     if (this.architecture) this.architecture.dispose();
     if (this.textures) this.textures.dispose();
