@@ -372,22 +372,19 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     };
   }
 
-  function buildChunkGeometry(cx, cz, segments) {
-    const center = chunkCenter(cx, cz);
-    const geo = new THREE.PlaneGeometry(
-      WORLD.chunkSize, WORLD.chunkSize, segments, segments
-    );
+  function buildTerrainGrid(centerX, centerZ, size, segments, yOffset = 0) {
+    const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const norm = geo.attributes.normal;
     const biomes = new Float32Array(pos.count * 4);
     for (let i = 0; i < pos.count; i++) {
       // rotateX(-PI/2) maps local +y to world -z, leaving X/Z as local offsets.
-      // Bake world X/Z into the vertices once; the chunk mesh stays at origin so
+      // Bake world X/Z into the vertices once; the mesh stays at origin so
       // terrain, foliage instances, landmarks and the player share heightAt(wx, wz).
-      const wx = center.x + pos.getX(i);
-      const wz = center.z + pos.getZ(i);
-      pos.setXYZ(i, wx, heightAt(wx, wz), wz);
+      const wx = centerX + pos.getX(i);
+      const wz = centerZ + pos.getZ(i);
+      pos.setXYZ(i, wx, heightAt(wx, wz) + yOffset, wz);
       const n = normalAt(wx, wz);
       norm.setXYZ(i, n.x, n.y, n.z);
       const b = biomeWeightsAt(wx, wz);
@@ -401,16 +398,31 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     return geo;
   }
 
+  function buildChunkGeometry(cx, cz, segments) {
+    const center = chunkCenter(cx, cz);
+    return buildTerrainGrid(center.x, center.z, WORLD.chunkSize, segments);
+  }
+
+  // One low-res mesh spanning the whole 4km world sits 1.2m below the exact
+  // heightfield, supporting distant trees & landmarks beyond streamRadius
+  // without conflicting with the higher-detail streamed chunk surfaces.
+  const horizonGeo = buildTerrainGrid(0, 0, WORLD.size, 96, -1.2);
+  const horizonMesh = new THREE.Mesh(horizonGeo, terrainMaterial);
+  horizonMesh.name = 'KBS_DistantHorizonTerrain';
+  horizonMesh.position.set(0, 0, 0);
+  group.add(horizonMesh);
+
   function rebuildChunk(chunk, lod) {
     if (chunk.mesh) {
-      group.remove(chunk.mesh);
+      // Keep the mesh attached to the group; swap its geometry in place so LOD
+      // upgrades never delete nearby ground.
       chunk.mesh.geometry.dispose();
     } else {
       chunk.mesh = new THREE.Mesh(new THREE.BufferGeometry(), terrainMaterial);
       chunk.mesh.name = `chunk_${chunk.cx}_${chunk.cz}`;
       chunk.mesh.receiveShadow = true;
-      group.add(chunk.mesh);
     }
+    if (!chunk.mesh.parent) group.add(chunk.mesh);
     chunk.mesh.geometry = buildChunkGeometry(chunk.cx, chunk.cz, LOD_SEGMENTS[lod]);
     // Vertices are already in world coordinates; never add the chunk center twice.
     chunk.mesh.position.set(0, 0, 0);
@@ -859,6 +871,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     }
     skyDome.geometry.dispose();
     skyMaterial.dispose();
+    horizonGeo.dispose();
     oceanGeo.dispose();
     oceanMaterial.dispose();
     bladeGeo.dispose();
@@ -883,6 +896,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   return {
     group,
     skyDome,
+    horizonMesh,
     oceanMesh,
     chunks,
     heightAt,
