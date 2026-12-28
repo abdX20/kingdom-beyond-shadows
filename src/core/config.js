@@ -373,7 +373,12 @@ export const KEYBINDINGS = Object.freeze({
   inventory: Object.freeze(['KeyI']),
   photoMode: Object.freeze(['KeyP']),
   profiler: Object.freeze(['F3']),
-  pause: Object.freeze(['Escape'])
+  pause: Object.freeze(['Escape']),
+  // Debug-only LUT mood presets (moved off 1-4 so gadget keys never affect atmosphere)
+  lutMood1: Object.freeze(['F6']),
+  lutMood2: Object.freeze(['F7']),
+  lutMood3: Object.freeze(['F8']),
+  lutMood4: Object.freeze(['F9'])
 });
 
 export const ACTIONS = Object.freeze(

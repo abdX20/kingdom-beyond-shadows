@@ -46,6 +46,9 @@ import { createPlayerController } from './gameplay/player_controller.js';
 import { createCombatAndGadgets } from './gameplay/combat_gadgets.js';
 import { createAIDirector } from './ai/npc_enemy_ai.js';
 import { t, LOCALE_AR } from './data/locale_ar.js';
+import { createProceduralAudio } from './audio/procedural_audio.js';
+import { createQuestDialogueSystem } from './systems/quests_dialogue.js';
+import { createMenusAndHud } from './ui/menus_hud.js';
 
 // Module-scope scratch objects: never allocate inside requestAnimationFrame.
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
@@ -418,6 +421,7 @@ export class Engine {
     this.disposed = false;
     this.contextLost = false;
     this.worldReady = false;
+    this.paused = false;
     this.rafId = 0;
     this.lastTime = 0;
     this.accumulator = 0;
@@ -435,6 +439,10 @@ export class Engine {
     this.lutMood = 0;
     this.hudUpdateAccum = 0;
     this.lastToast = '';
+    this.audio = null;
+    this.quests = null;
+    this.menus = null;
+    this._footstepAccum = 0;
 
     this.input = new InputManager(canvas);
     this.drs = new AutoDRS();
@@ -873,12 +881,26 @@ export class Engine {
     this.shared.uEchoPulse.value = 1.0;
     if (this.architecture) this.architecture.onEchoPulse(origin, radius);
     this.showToast(t('hud_echo_active'));
+    if (this.audio) this.audio.playEcho();
+    if (this.quests) this.quests.notifyEchoUsed(origin);
   }
 
   updateCameraLook() {
     const delta = this.input.consumeMouseDelta(SCRATCH_MOUSE_DELTA);
-    this.playerController.setLookDelta(delta.x, delta.y);
+    const sens = this.menus ? this.menus.getSensitivity() : 1;
+    if (sens !== 1) {
+      SCRATCH_MOUSE_DELTA.x = delta.x * sens;
+      SCRATCH_MOUSE_DELTA.y = delta.y * sens;
+      this.playerController.setLookDelta(SCRATCH_MOUSE_DELTA.x, SCRATCH_MOUSE_DELTA.y);
+    } else {
+      this.playerController.setLookDelta(delta.x, delta.y);
+    }
     this.playerController.setLookFromPad(this.input.padCameraX, this.input.padCameraY);
+  }
+
+  setPaused(paused) {
+    this.paused = !!paused;
+    if (this.paused) this.accumulator = 0;
   }
 
   handleInteract() {
@@ -900,7 +922,9 @@ export class Engine {
           this.showToast(t('hud_sail'));
         } else {
           this.ai.interactNpc(npc);
+          if (this.quests) this.quests.notifyInteract({ type: 'npc', id: npc.id }, this.player.pos);
         }
+        if (this.audio) this.audio.playUi();
         return npc;
       }
     }
@@ -915,6 +939,7 @@ export class Engine {
     this.playerController.consumeInteract();
     if (typeof result === 'string') {
       this.showToast(result);
+      if (this.audio) this.audio.playUi();
       return result;
     }
     if (result.type === 'echoPulse' && result.origin) {
@@ -929,6 +954,7 @@ export class Engine {
       this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
     } else if (result.type === 'puzzleSolved') {
       this.showToast(t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
+      if (this.quests) this.quests.notifyInteract(result, this.player.pos);
     } else if (result.type === 'secretReveal') {
       this.chromaticPulse.value = 0.8;
       this.showToast(t('hud_codex_unlocked', { title: safeT(result.id) || t('hud_active_quest') }));
@@ -941,13 +967,17 @@ export class Engine {
       } else if (this.ai) {
         this.ai.speak(result.id);
       }
+      if (this.quests) this.quests.notifyInteract(result, this.player.pos);
     } else if (result.light || (typeof result.id === 'string' && result.id.startsWith('campfire_'))) {
       this.player.health = this.player.maxHealth;
       this.player.stamina = this.player.maxStamina;
       this.player.focus = this.player.maxFocus;
       this.showToast(t('hud_save_success'));
+      if (this.audio) this.audio.playQuest();
+      if (this.menus) this.menus.saveGame(false);
     } else if (result.type === 'story') {
       this.showToast(t('hud_codex_unlocked', { title: t('poi_ash_village') }));
+      if (this.quests) this.quests.notifyInteract(result, this.player.pos);
     } else if (result.type === 'gate') {
       this.showToast(result.message || t('hud_quest_updated', { objective: t('hud_active_quest') }));
     } else if (result.type === 'bell' || result.type === 'chime' || result.type === 'puzzle') {
@@ -956,6 +986,7 @@ export class Engine {
       const label = this.formatInteractLabel(result);
       if (label) this.showToast(label);
     }
+    if (this.audio && result.type !== 'echoPulse') this.audio.playUi();
     return result;
   }
 
@@ -992,6 +1023,11 @@ export class Engine {
     this.simTime += dt;
     this.shared.uTime.value = this.simTime;
     if (!this.worldReady) return;
+    if (this.paused || (this.quests && this.quests.isActive())) {
+      // Keep HUD/objective responsive but freeze simulation.
+      if (this.quests) this.quests.update(dt, this.player ? this.player.pos : null);
+      return;
+    }
 
     this.echoCooldown = Math.max(0, this.echoCooldown - dt);
     const interactResult = this.input.pressedAction(ACTIONS.interact) ? this.handleInteract() : null;
@@ -1032,8 +1068,15 @@ export class Engine {
       this.profilerEl.hidden = !this.profilerEl.hidden;
       if (!this.profilerEl.hidden) this.fpsAccum = PROFILER_INTERVAL;
     }
+    // Debug-only LUT mood presets live on F6-F9. Keys 1-4 are reserved for gadgets only.
     for (let i = 0; i < 4; i++) {
-      if (this.input.pressedAction(ACTIONS['gadget' + (i + 1)])) this.setLutMood(i);
+      if (this.input.pressedAction(ACTIONS['lutMood' + (i + 1)])) this.setLutMood(i);
+    }
+    // Gadget activation SFX (1-4 only switch gadgets)
+    for (let i = 0; i < 4; i++) {
+      if (this.input.pressedAction(ACTIONS['gadget' + (i + 1)])) {
+        if (this.audio) this.audio.playGadget(i);
+      }
     }
 
     // Echo Vision spherical wave + interactive grass impulse envelope.
@@ -1156,15 +1199,25 @@ export class Engine {
     this.drs.update(nowMs);
 
     this.input.update(frameDt);
-    this.updateCameraLook();
+    const gameplayBlocked = this.paused || (this.quests && this.quests.isActive()) || (this.menus && this.menus.getMode() !== 'playing');
+    if (!gameplayBlocked) this.updateCameraLook();
     this.fixedSteps = 0;
-    this.accumulator += frameDt;
-    while (this.accumulator >= PHYSICS.fixedDt && this.fixedSteps < PHYSICS.maxSubSteps) {
-      this.fixedUpdate(PHYSICS.fixedDt);
-      this.accumulator -= PHYSICS.fixedDt;
-      this.fixedSteps++;
+    if (!gameplayBlocked) {
+      this.accumulator += frameDt;
+      while (this.accumulator >= PHYSICS.fixedDt && this.fixedSteps < PHYSICS.maxSubSteps) {
+        this.fixedUpdate(PHYSICS.fixedDt);
+        this.accumulator -= PHYSICS.fixedDt;
+        this.fixedSteps++;
+      }
+      if (this.fixedSteps === PHYSICS.maxSubSteps) this.accumulator = 0;
+    } else {
+      this.accumulator = 0;
+      if (this.quests) this.quests.update(frameDt, this.player ? this.player.pos : null);
+      if (this.menus) this.menus.update(frameDt);
     }
-    if (this.fixedSteps === PHYSICS.maxSubSteps) this.accumulator = 0;
+    if (!gameplayBlocked) {
+      if (this.menus) this.menus.update(frameDt);
+    }
 
     this.updateProfiler(frameDt);
     this.render(frameDt);
@@ -1297,6 +1350,16 @@ async function boot() {
     engine.resize();
     engine.start();
 
+    // Milestone 4 systems: procedural audio, quests/dialogue, RTL menus + save.
+    engine.audio = createProceduralAudio();
+    engine.quests = createQuestDialogueSystem({
+      onToast: (msg) => engine.showToast(msg),
+      onSaveRequest: () => { if (engine.menus) engine.menus.saveGame(false); },
+      audio: engine.audio
+    });
+    engine.menus = createMenusAndHud({ engine, audio: engine.audio, quests: engine.quests, canvas });
+    engine.menus.showTitle();
+
     await yieldToBrowser();
     setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[4].progress, BOOT_STAGES[4].statusKey);
     startButton.disabled = false;
@@ -1307,11 +1370,13 @@ async function boot() {
     return;
   }
 
-  const launch = () => {
+  const launch = async () => {
     bootScreen.classList.add('is-hidden');
     canvas.focus();
     hudRoot.setAttribute('data-booted', 'true');
     startButton.removeEventListener('click', launch);
+    if (engine.audio) await engine.audio.resume();
+    // Title menu is already visible; keep it as the main entry (New/Continue/Settings).
   };
   startButton.addEventListener('click', launch);
 }

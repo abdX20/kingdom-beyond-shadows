@@ -1,0 +1,448 @@
+﻿/* src/systems/quests_dialogue.js
+ * Main quest state machine + branching Arabic RTL dialogue overlay.
+ * Triggered via engine interactions (F) near NPCs/story triggers.
+ */
+import { t } from '../data/locale_ar.js';
+
+const SAVE_KEY = 'kbs_m4_save_v1';
+
+function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+const QUESTS = Object.freeze([
+  {
+    id: 'q_rayan',
+    titleKey: 'q_mq01_title',
+    objKey: 'obj_talk_rayan',
+    kind: 'talk',
+    targetId: 'rayan_workshop',
+    next: 'q_abu'
+  },
+  {
+    id: 'q_abu',
+    titleKey: 'q_sq001_title',
+    objKey: 'obj_talk_abu_salim',
+    kind: 'talk',
+    targetId: 'abu_salim',
+    next: 'q_cave'
+  },
+  {
+    id: 'q_cave',
+    titleKey: 'q_mq02_title',
+    objKey: 'obj_find_cave',
+    kind: 'reach',
+    // eastern cave / portal area
+    pos: { x: -700, z: -170 },
+    radius: 45,
+    next: 'q_echo'
+  },
+  {
+    id: 'q_echo',
+    titleKey: 'q_mq04_title',
+    objKey: 'obj_echo_portal',
+    kind: 'echo',
+    targetId: 'five_eyed_portal',
+    next: 'q_explore'
+  },
+  {
+    id: 'q_explore',
+    titleKey: 'q_mq06_title',
+    objKey: 'obj_explore_landmarks',
+    kind: 'visit',
+    targets: ['memory_library', 'guardian_citadel', 'sunken_city', 'unsinkable_ship', 'heart_spire'],
+    next: 'q_silence'
+  },
+  {
+    id: 'q_silence',
+    titleKey: 'q_mq05_title',
+    objKey: 'obj_confront_silence',
+    kind: 'talk',
+    targetId: 'oren_chamber',
+    next: null
+  }
+]);
+
+const DIALOGUES = {
+  rayan_workshop: {
+    speakerKey: 'char_rayan',
+    start: 'r1',
+    nodes: {
+      r1: { textKey: 'dlg_rayan_intro_1', next: 'r2' },
+      r2: { textKey: 'dlg_rayan_intro_2', choices: [
+        { textKey: 'dlg_rayan_choice_ask', next: 'r3', trust: { rayan: 1 } },
+        { textKey: 'dlg_rayan_choice_go', next: 'r3', trust: { rayan: 1 }, questAdvance: 'q_rayan' }
+      ]},
+      r3: { textKey: 'dlg_rayan_intro_3', end: true, questAdvance: 'q_rayan', echo: { id: 'echo_rayan', titleKey: 'char_rayan', noteKey: 'echo_note_rayan' } }
+    }
+  },
+  abu_salim: {
+    speakerKey: 'char_abu_salim',
+    start: 'a1',
+    nodes: {
+      a1: { textKey: 'dlg_abu_intro_1', next: 'a2' },
+      a2: { textKey: 'dlg_abu_intro_2', choices: [
+        { textKey: 'dlg_abu_choice_bell', next: 'a3', trust: { lian: 0 } },
+        { textKey: 'dlg_abu_choice_cave', next: 'a3', questAdvance: 'q_abu' }
+      ]},
+      a3: { textKey: 'dlg_abu_intro_3', end: true, questAdvance: 'q_abu', echo: { id: 'echo_abu', titleKey: 'char_abu_salim', noteKey: 'echo_note_abu' } }
+    }
+  },
+  nader_cottage: {
+    speakerKey: 'char_murad',
+    start: 'm1',
+    nodes: {
+      m1: { textKey: 'dlg_murad_intro_1', next: 'm2' },
+      m2: { textKey: 'dlg_murad_intro_2', choices: [
+        { textKey: 'dlg_murad_choice_accept', next: 'm3', trust: { murad: 1 } }
+      ]},
+      m3: { textKey: 'dlg_murad_intro_3', end: true, echo: { id: 'echo_murad', titleKey: 'char_murad', noteKey: 'echo_note_murad' } }
+    }
+  },
+  oren_chamber: {
+    speakerKey: 'char_silence',
+    start: 's1',
+    nodes: {
+      s1: { textKey: 'dlg_silence_1', next: 's2' },
+      s2: { textKey: 'dlg_silence_2', choices: [
+        { textKey: 'dlg_silence_choice_defy', next: 's3', trust: { silence: 1 }, questAdvance: 'q_silence' },
+        { textKey: 'dlg_silence_choice_listen', next: 's3', trust: { silence: 1 }, questAdvance: 'q_silence' }
+      ]},
+      s3: { textKey: 'dlg_silence_3', end: true, questAdvance: 'q_silence', echo: { id: 'echo_silence', titleKey: 'char_silence', noteKey: 'echo_note_silence' } }
+    }
+  }
+};
+
+export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
+  const overlay = document.createElement('div');
+  overlay.id = 'dialogue-overlay';
+  overlay.dir = 'rtl';
+  overlay.style.cssText = 'position:fixed;inset:0;display:none;align-items:flex-end;justify-content:center;padding:24px;z-index:60;pointer-events:none;';
+  overlay.innerHTML = `
+    <div id="dlg-card" style="width:min(920px,94vw);background:rgba(10,14,24,.88);border:1px solid rgba(217,178,106,.45);border-radius:14px;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.45);pointer-events:auto;font-family:Cairo,Tahoma,sans-serif;color:#f2e7cf;">
+      <div id="dlg-speaker" style="color:#f2d79f;font-size:15px;margin-bottom:8px;font-weight:700;"></div>
+      <div id="dlg-text" style="min-height:56px;line-height:1.9;font-size:18px;white-space:pre-wrap;"></div>
+      <div id="dlg-choices" style="display:flex;flex-direction:column;gap:8px;margin-top:14px;"></div>
+      <div id="dlg-hint" style="margin-top:10px;font-size:12px;color:#b9c6d8;opacity:.85;">[F / Enter] متابعة · [1-4] اختيار</div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const speakerEl = overlay.querySelector('#dlg-speaker');
+  const textEl = overlay.querySelector('#dlg-text');
+  const choicesEl = overlay.querySelector('#dlg-choices');
+  const hintEl = overlay.querySelector('#dlg-hint');
+
+  const objective = document.createElement('div');
+  objective.id = 'quest-objective';
+  objective.dir = 'rtl';
+  objective.style.cssText = 'position:fixed;top:86px;right:18px;max-width:min(420px,88vw);padding:10px 14px;background:rgba(10,14,24,.62);border:1px solid rgba(217,178,106,.28);border-radius:10px;color:#f2e7cf;font:13px/1.8 Cairo,Tahoma,sans-serif;z-index:30;pointer-events:none;display:none;';
+  document.body.appendChild(objective);
+
+  const state = {
+    active: false,
+    dialogueId: null,
+    nodeId: null,
+    fullText: '',
+    shownChars: 0,
+    typeTimer: 0,
+    choices: [],
+    selected: 0,
+    questIndex: 0,
+    completed: {},
+    visitedLandmarks: {},
+    echoes: {},
+    trust: { rayan: 0, lian: 0, murad: 0, silence: 0 },
+    pendingAdvance: null
+  };
+
+  function currentQuest() { return QUESTS[state.questIndex] || null; }
+
+  function syncObjective() {
+    const q = currentQuest();
+    if (!q) { objective.style.display = 'none'; return; }
+    objective.style.display = 'block';
+    objective.textContent = t('hud_active_quest') + ': ' + t(q.titleKey) + ' — ' + t(q.objKey);
+  }
+
+  function showToast(msg) { if (onToast) onToast(msg); }
+
+  function openDialogue(dialogueId) {
+    const d = DIALOGUES[dialogueId];
+    if (!d) return false;
+    state.active = true;
+    state.dialogueId = dialogueId;
+    state.pendingAdvance = null;
+    overlay.style.display = 'flex';
+    setNode(d.start);
+    if (audio) audio.playUi();
+    return true;
+  }
+
+  function setNode(nodeId) {
+    const d = DIALOGUES[state.dialogueId];
+    if (!d) return closeDialogue();
+    const node = d.nodes[nodeId];
+    if (!node) return closeDialogue();
+    state.nodeId = nodeId;
+    state.fullText = t(node.textKey);
+    state.shownChars = 0;
+    state.typeTimer = 0;
+    state.choices = Array.isArray(node.choices) ? node.choices : [];
+    state.selected = 0;
+    speakerEl.textContent = t(d.speakerKey);
+    hintEl.textContent = state.choices.length ? '[1-4 / ↑↓] اختيار · [Enter] تأكيد' : '[F / Enter / Space] متابعة';
+    renderChoices();
+    renderText();
+  }
+
+  function renderText() {
+    textEl.textContent = state.fullText.slice(0, state.shownChars);
+  }
+
+  function renderChoices() {
+    choicesEl.innerHTML = '';
+    // Only show choices when text fully revealed
+    if (state.shownChars < state.fullText.length) return;
+    for (let i = 0; i < state.choices.length; i++) {
+      const c = state.choices[i];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dir = 'rtl';
+      const selected = i === state.selected;
+      btn.style.cssText = 'text-align:right;padding:10px 12px;border-radius:10px;border:1px solid ' + (selected ? 'rgba(127,230,255,.85)' : 'rgba(217,178,106,.28)') + ';background:' + (selected ? 'rgba(40,70,100,.65)' : 'rgba(255,255,255,.04)') + ';color:#f2e7cf;font:15px Cairo,Tahoma,sans-serif;cursor:pointer;';
+      btn.textContent = (i + 1) + '. ' + t(c.textKey);
+      btn.addEventListener('click', (e) => { e.preventDefault(); state.selected = i; chooseCurrent(); });
+      btn.addEventListener('mouseenter', () => { state.selected = i; renderChoices(); });
+      choicesEl.appendChild(btn);
+    }
+  }
+
+  function revealAll() {
+    if (state.shownChars < state.fullText.length) {
+      state.shownChars = state.fullText.length;
+      renderText();
+      renderChoices();
+      return true;
+    }
+    return false;
+  }
+
+  function applyChoice(choice) {
+    if (!choice) return;
+    if (choice.trust) {
+      for (const k of Object.keys(choice.trust)) {
+        if (typeof state.trust[k] === 'number') state.trust[k] += choice.trust[k];
+      }
+    }
+    if (choice.questAdvance) tryAdvance(choice.questAdvance);
+  }
+
+  function finishNode(node) {
+    if (node.questAdvance) tryAdvance(node.questAdvance);
+    if (node.echo && !state.echoes[node.echo.id]) {
+      state.echoes[node.echo.id] = node.echo;
+      showToast(t('hud_codex_unlocked', { title: t(node.echo.titleKey) }));
+      if (audio) audio.playQuest();
+    }
+    closeDialogue();
+  }
+
+  function chooseCurrent() {
+    if (!state.active) return;
+    const d = DIALOGUES[state.dialogueId];
+    const node = d && d.nodes[state.nodeId];
+    if (!node) return closeDialogue();
+    if (revealAll()) return;
+    if (state.choices.length) {
+      const choice = state.choices[state.selected] || state.choices[0];
+      applyChoice(choice);
+      if (choice && choice.next) setNode(choice.next);
+      else closeDialogue();
+      if (audio) audio.playUi();
+      return;
+    }
+    if (node.end) {
+      finishNode(node);
+      return;
+    }
+    if (node.next) { setNode(node.next); if (audio) audio.playUi(); }
+    else closeDialogue();
+  }
+
+  function closeDialogue() {
+    state.active = false;
+    state.dialogueId = null;
+    state.nodeId = null;
+    state.choices = [];
+    overlay.style.display = 'none';
+    syncObjective();
+  }
+
+  function tryAdvance(questId) {
+    const q = currentQuest();
+    if (!q || q.id !== questId) return false;
+    state.completed[q.id] = true;
+    state.questIndex = Math.min(QUESTS.length, state.questIndex + 1);
+    showToast(t('hud_quest_completed', { title: t(q.titleKey) }));
+    const next = currentQuest();
+    if (next) showToast(t('hud_quest_updated', { objective: t(next.objKey) }));
+    syncObjective();
+    if (audio) audio.playQuest();
+    if (onSaveRequest) onSaveRequest('quest');
+    return true;
+  }
+
+  function markLandmarkVisited(id) {
+    if (!id) return;
+    if (id === 'memory_library' || id === 'guardian_citadel' || id === 'sunken_city' || id === 'unsinkable_ship' || id === 'heart_spire') {
+      state.visitedLandmarks[id] = true;
+    }
+    const q = currentQuest();
+    if (q && q.kind === 'visit') {
+      let all = true;
+      for (let i = 0; i < q.targets.length; i++) { if (!state.visitedLandmarks[q.targets[i]]) { all = false; break; } }
+      if (all) tryAdvance(q.id);
+    }
+  }
+
+  function notifyEchoUsed(origin) {
+    const q = currentQuest();
+    if (!q || q.kind !== 'echo') return;
+    // near the five-eyed portal in Elora
+    const dx = origin.x - (-700);
+    const dz = origin.z - (-180);
+    if (dx * dx + dz * dz < 90 * 90) tryAdvance(q.id);
+  }
+
+  function notifyInteract(result, playerPos) {
+    if (result) {
+      const id = result.id || null;
+      if (id && DIALOGUES[id]) {
+        return openDialogue(id);
+      }
+      if (result.type === 'npc' && result.id && DIALOGUES[result.id]) {
+        return openDialogue(result.id);
+      }
+      if (result.type === 'story' && result.id === 'SCENE_01_ASH_VILLAGE' && DIALOGUES['nader_cottage']) {
+        return openDialogue('nader_cottage');
+      }
+      // Generic landmark visits by id
+      if (id) markLandmarkVisited(id);
+    }
+    // Generic landmark visits by position
+    if (playerPos) {
+      const lm = [
+        ['memory_library', -860, 390],
+        ['guardian_citadel', 360, -1275],
+        ['sunken_city', 1495, 1045],
+        ['unsinkable_ship', -900, 1550],
+        ['heart_spire', 0, -10]
+      ];
+      for (let i = 0; i < lm.length; i++) {
+        const dx = playerPos.x - lm[i][1];
+        const dz = playerPos.z - lm[i][2];
+        if (dx * dx + dz * dz < 120 * 120) markLandmarkVisited(lm[i][0]);
+      }
+    }
+    return false;
+  }
+
+  function update(dt, playerPos) {
+    if (state.active) {
+      if (state.shownChars < state.fullText.length) {
+        state.typeTimer -= dt;
+        const speed = 34; // chars per sec
+        while (state.typeTimer <= 0 && state.shownChars < state.fullText.length) {
+          state.shownChars++;
+          state.typeTimer += 1 / speed;
+        }
+        if (state.shownChars > state.fullText.length) state.shownChars = state.fullText.length;
+        renderText();
+        if (state.shownChars >= state.fullText.length) renderChoices();
+      }
+      return;
+    }
+    const q = currentQuest();
+    if (!q || !playerPos) return;
+    if (q.kind === 'reach') {
+      const dx = playerPos.x - q.pos.x;
+      const dz = playerPos.z - q.pos.z;
+      if (dx * dx + dz * dz <= q.radius * q.radius) tryAdvance(q.id);
+    } else if (q.kind === 'visit') {
+      // also detect by proximity
+      notifyInteract(null, playerPos);
+    }
+  }
+
+  function handleAction(action) {
+    if (!state.active) return false;
+    if (action === 'advance' || action === 'interact') { chooseCurrent(); return true; }
+    if (action === 'up') { if (state.choices.length) { state.selected = (state.selected + state.choices.length - 1) % state.choices.length; renderChoices(); } return true; }
+    if (action === 'down') { if (state.choices.length) { state.selected = (state.selected + 1) % state.choices.length; renderChoices(); } return true; }
+    if (action.startsWith('choice:')) {
+      const idx = Number(action.split(':')[1]) - 1;
+      if (idx >= 0 && idx < state.choices.length) { state.selected = idx; renderChoices(); chooseCurrent(); return true; }
+    }
+    return false;
+  }
+
+  function isActive() { return state.active; }
+
+  function getSaveData() {
+    return {
+      questIndex: state.questIndex,
+      completed: clone(state.completed),
+      visitedLandmarks: clone(state.visitedLandmarks),
+      echoes: clone(state.echoes),
+      trust: clone(state.trust)
+    };
+  }
+
+  function applySaveData(data) {
+    if (!data || typeof data !== 'object') return;
+    if (Number.isFinite(data.questIndex)) state.questIndex = clampInt(data.questIndex, 0, QUESTS.length);
+    if (data.completed && typeof data.completed === 'object') state.completed = { ...data.completed };
+    if (data.visitedLandmarks && typeof data.visitedLandmarks === 'object') state.visitedLandmarks = { ...data.visitedLandmarks };
+    if (data.echoes && typeof data.echoes === 'object') state.echoes = { ...data.echoes };
+    if (data.trust && typeof data.trust === 'object') state.trust = { ...state.trust, ...data.trust };
+    syncObjective();
+  }
+
+  function clampInt(v, a, b) { v = v | 0; return v < a ? a : (v > b ? b : v); }
+
+  function reset() {
+    state.questIndex = 0;
+    state.completed = {};
+    state.visitedLandmarks = {};
+    state.echoes = {};
+    state.trust = { rayan: 0, lian: 0, murad: 0, silence: 0 };
+    closeDialogue();
+    syncObjective();
+  }
+
+  function getJournalData() {
+    const q = currentQuest();
+    return {
+      activeTitle: q ? t(q.titleKey) : '',
+      activeObj: q ? t(q.objKey) : '',
+      completed: QUESTS.filter((qq) => state.completed[qq.id]).map((qq) => t(qq.titleKey)),
+      echoes: Object.values(state.echoes)
+    };
+  }
+
+  syncObjective();
+
+  return {
+    overlay,
+    objective,
+    update,
+    notifyInteract,
+    notifyEchoUsed,
+    markLandmarkVisited,
+    handleAction,
+    isActive,
+    openDialogue,
+    getSaveData,
+    applySaveData,
+    reset,
+    getJournalData,
+    SAVE_KEY
+  };
+}
