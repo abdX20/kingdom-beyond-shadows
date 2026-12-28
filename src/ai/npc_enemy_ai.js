@@ -143,6 +143,7 @@ export function createCompanion({ type, textures, terrain, scene, offset = new T
     animateRig(rig, dt, setAnimState(actor.animTime, actor.pose, speed));
   }
 
+  actor.update = update;
   return actor;
 }
 
@@ -478,21 +479,27 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     const playerSpeed = player.moveSpeed || 0;
 
     // Companions join after meeting Rayan / reaching Library of Memories.
-    if (rayanActive) rayan.update(dt, player.pos, playerYaw, playerSpeed);
+    if (rayanActive && rayan && typeof rayan.update === 'function') rayan.update(dt, player.pos, playerYaw, playerSpeed);
     const ldx = player.pos.x - (-860);
     const ldz = player.pos.z - 390;
     if (!lianActive && ldx * ldx + ldz * ldz < 35 * 35) {
       lianActive = true;
       if (onToast) onToast(t('char_lian'));
     }
-    lian.rig.root.visible = lianActive;
-    if (lianActive) lian.update(dt, player.pos, playerYaw, playerSpeed);
+    if (lian && lian.rig && lian.rig.root) lian.rig.root.visible = lianActive;
+    if (lianActive && lian && typeof lian.update === 'function') lian.update(dt, player.pos, playerYaw, playerSpeed);
 
     for (let i = 0; i < npcs.length; i++) {
-      if (npcs[i].rig.root.visible) npcs[i].update(dt, player.pos);
+      const npc = npcs[i];
+      if (npc && npc.rig && npc.rig.root && npc.rig.root.visible && typeof npc.update === 'function') {
+        npc.update(dt, player.pos);
+      }
     }
     for (let i = 0; i < enemies.length; i++) {
-      enemies[i].update(dt, player, combat);
+      const enemy = enemies[i];
+      if (enemy && typeof enemy.update === 'function') {
+        enemy.update(dt, player, combat);
+      }
     }
 
     // Phase-Anchor Bell lures nearby enemies toward Nader's position briefly.
