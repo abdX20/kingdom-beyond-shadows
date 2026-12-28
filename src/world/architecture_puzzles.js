@@ -122,7 +122,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
   function addVolumetricCone(x, y, z, radius, height, color, intensity, seed) {
     const material = createVolumetricConeMaterial({
-      color, intensity, seed, fadeRange: 90
+      color, intensity, seed, fadeRange: 90, fogDensity: shared.uFogDensity
     });
     material.userData.baseIntensity = intensity;
     const geo = new THREE.ConeGeometry(radius, height, 20, 1, true);
@@ -1187,7 +1187,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       volumetrics[i].uniforms.uIntensity.value = q === 0 ? 0.0 : (i % 3 <= q || q >= 3 ? base : 0.0);
     }
     for (let i = 0; i < dynamicLights.length; i++) {
-      dynamicLights[i].visible = q > 0 || i % 3 === 0;
+      dynamicLights[i].visible = q > 0 || i % 2 === 0;
     }
   }
 

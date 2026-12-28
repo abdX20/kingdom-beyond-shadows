@@ -361,7 +361,7 @@ export function createPBRMaterialFromSet(name, set, options = {}) {
     metalness: 1.0,
     aoMapIntensity: 0.85,
     emissive: new THREE.Color().setRGB(1, 1, 1),
-    emissiveIntensity: spec.emissiveMask > 0 ? 1.25 : 0.0
+    emissiveIntensity: spec.emissiveMask > 0 ? 1.55 : 0.0
   };
   if (spec.physical) {
     params.clearcoat = name === 'twilight_blade' ? 0.9 : 0.28;
@@ -633,15 +633,15 @@ export async function generatePBRTextures(options = {}) {
   const signMaterials = {
     tavern: makeSignMaterial(signage.tavern),
     noticeBoard: makeSignMaterial(signage.noticeBoard),
-    orenPlaque: makeSignMaterial(signage.orenPlaque, { emissive: 0x4a7fb5, emissiveIntensity: 0.55 }),
+    orenPlaque: makeSignMaterial(signage.orenPlaque, { emissive: 0x4a7fb5, emissiveIntensity: 0.85 }),
     fiveEyedRunes: makeSignMaterial(signage.fiveEyedRunes, {
-      emissive: 0x4fd8ff, emissiveIntensity: 1.15, roughness: 0.35
+      emissive: 0x4fd8ff, emissiveIntensity: 1.55, roughness: 0.35
     }),
     fifthGate: makeSignMaterial(signage.fifthGate, {
-      emissive: 0x4fd8ff, emissiveIntensity: 1.2, roughness: 0.32
+      emissive: 0x4fd8ff, emissiveIntensity: 1.6, roughness: 0.32
     }),
-    clocktower: makeSignMaterial(signage.clocktower, { emissive: 0x997030, emissiveIntensity: 0.5 }),
-    shipPlaque: makeSignMaterial(signage.shipPlaque, { emissive: 0x6ba6bb, emissiveIntensity: 0.6 })
+    clocktower: makeSignMaterial(signage.clocktower, { emissive: 0x997030, emissiveIntensity: 0.8 }),
+    shipPlaque: makeSignMaterial(signage.shipPlaque, { emissive: 0x6ba6bb, emissiveIntensity: 0.9 })
   };
   Object.assign(materials, signMaterials);
   onProgress(1.0, 'signage');

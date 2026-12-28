@@ -30,9 +30,9 @@ const QUESTS = Object.freeze([
     titleKey: 'q_mq02_title',
     objKey: 'obj_find_cave',
     kind: 'reach',
-    // eastern cave / portal area
-    pos: { x: -700, z: -170 },
-    radius: 45,
+    // eastern cave / five-eyed portal area
+    pos: { x: -610, z: -150 },
+    radius: 60,
     next: 'q_echo'
   },
   {
@@ -61,13 +61,31 @@ const QUESTS = Object.freeze([
   }
 ]);
 
+// Coordinates mirror the actual architecture landmarks so proximity quests and
+// wayfinding beacons agree with the built world.
 const LANDMARKS = Object.freeze([
   ['memory_library', -860, 390],
-  ['guardian_citadel', 360, -1275],
-  ['sunken_city', 1495, 1045],
-  ['unsinkable_ship', -900, 1550],
-  ['heart_spire', 0, -10]
+  ['guardian_citadel', 640, -1280],
+  ['sunken_city', 1280, 620],
+  ['unsinkable_ship', -1450, 1750],
+  ['heart_spire', 0, -60]
 ]);
+
+const LANDMARK_NAME_KEYS = Object.freeze({
+  memory_library: 'target_memory_library',
+  guardian_citadel: 'target_guardian_citadel',
+  sunken_city: 'target_sunken_city',
+  unsinkable_ship: 'target_unsinkable_ship',
+  heart_spire: 'target_heart_spire'
+});
+
+const TARGET_INFO = Object.freeze({
+  rayan_workshop: { nameKey: 'target_rayan_workshop', x: -1263.8, z: -299.8 },
+  abu_salim: { nameKey: 'target_abu_salim', x: -1148, z: -256.4 },
+  five_eyed_portal: { nameKey: 'target_five_eyed_portal', x: -610, z: -150 },
+  oren_chamber: { nameKey: 'target_oren_chamber', x: 622, z: -1284.8 },
+  q_cave: { nameKey: 'target_eastern_cave', x: -610, z: -150 }
+});
 
 const DIALOGUES = {
   rayan_workshop: {
@@ -129,7 +147,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
       <div id="dlg-speaker" style="color:#f2d79f;font-size:15px;margin-bottom:8px;font-weight:700;"></div>
       <div id="dlg-text" style="min-height:56px;line-height:1.9;font-size:18px;white-space:pre-wrap;"></div>
       <div id="dlg-choices" style="display:flex;flex-direction:column;gap:8px;margin-top:14px;"></div>
-      <div id="dlg-hint" style="margin-top:10px;font-size:12px;color:#b9c6d8;opacity:.85;">[F / Enter] متابعة · [1-4] اختيار</div>
+      <div id="dlg-hint" style="margin-top:10px;font-size:12px;color:#b9c6d8;opacity:.85;">${t('dlg_hint_intro')}</div>
     </div>`;
   document.body.appendChild(overlay);
   const speakerEl = overlay.querySelector('#dlg-speaker');
@@ -140,7 +158,13 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
   const objective = document.createElement('div');
   objective.id = 'quest-objective';
   objective.dir = 'rtl';
-  objective.style.cssText = 'position:fixed;top:86px;right:18px;max-width:min(420px,88vw);padding:10px 14px;background:rgba(10,14,24,.62);border:1px solid rgba(217,178,106,.28);border-radius:10px;color:#f2e7cf;font:13px/1.8 Cairo,Tahoma,sans-serif;z-index:30;pointer-events:none;display:none;';
+  objective.style.cssText = 'position:fixed;top:96px;right:18px;max-width:min(420px,88vw);padding:10px 14px;background:rgba(10,14,24,.62);border:1px solid rgba(217,178,106,.28);border-radius:10px;color:#f2e7cf;font:13px/1.8 Cairo,Tahoma,sans-serif;z-index:30;pointer-events:none;display:none;';
+  const objectiveText = document.createElement('div');
+  const objectiveHints = document.createElement('div');
+  objectiveHints.textContent = t('hud_key_hints');
+  objectiveHints.style.cssText = 'margin-top:5px;padding-top:5px;border-top:1px solid rgba(217,178,106,.2);font-size:11px;color:#9fb8d4;line-height:1.6;';
+  objective.appendChild(objectiveText);
+  objective.appendChild(objectiveHints);
   document.body.appendChild(objective);
 
   const state = {
@@ -166,7 +190,43 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     const q = currentQuest();
     if (!q) { objective.style.display = 'none'; return; }
     objective.style.display = 'block';
-    objective.textContent = t('hud_active_quest') + ': ' + t(q.titleKey) + ' — ' + t(q.objKey);
+    objectiveText.textContent = t('hud_active_quest') + ': ' + t(q.titleKey) + ' — ' + t(q.objKey);
+    objectiveHints.textContent = t('hud_key_hints');
+  }
+
+  // Resolves the active quest destination for the compass, beacon and world map.
+  function getTarget() {
+    const q = currentQuest();
+    if (!q) return null;
+    if (q.kind === 'reach') {
+      return {
+        id: 'q_cave',
+        nameKey: TARGET_INFO.q_cave.nameKey,
+        x: q.pos.x,
+        z: q.pos.z,
+        kind: 'reach'
+      };
+    }
+    if (q.kind === 'visit') {
+      for (let i = 0; i < q.targets.length; i++) {
+        const id = q.targets[i];
+        if (state.visitedLandmarks[id]) continue;
+        for (let j = 0; j < LANDMARKS.length; j++) {
+          if (LANDMARKS[j][0] === id) {
+            return { id, nameKey: LANDMARK_NAME_KEYS[id] || id, x: LANDMARKS[j][1], z: LANDMARKS[j][2], kind: 'visit' };
+          }
+        }
+      }
+      return null;
+    }
+    const info = TARGET_INFO[q.targetId];
+    return {
+      id: q.targetId,
+      nameKey: info ? info.nameKey : 'hud_active_quest',
+      x: info ? info.x : 0,
+      z: info ? info.z : 0,
+      kind: q.kind
+    };
   }
 
   function showToast(msg) { if (onToast) onToast(msg); }
@@ -195,7 +255,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     state.choices = Array.isArray(node.choices) ? node.choices : [];
     state.selected = 0;
     speakerEl.textContent = t(d.speakerKey);
-    hintEl.textContent = state.choices.length ? '[1-4 / ↑↓] اختيار · [Enter] تأكيد' : '[F / Enter / Space] متابعة';
+    hintEl.textContent = state.choices.length ? t('dlg_hint_choice') : t('dlg_hint_advance');
     renderChoices();
     renderText();
   }
@@ -314,8 +374,8 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     const q = currentQuest();
     if (!q || q.kind !== 'echo') return;
     // near the five-eyed portal in Elora
-    const dx = origin.x - (-700);
-    const dz = origin.z - (-180);
+    const dx = origin.x - (-610);
+    const dz = origin.z - (-150);
     if (dx * dx + dz * dz < 90 * 90) tryAdvance(q.id);
   }
 
@@ -449,6 +509,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     applySaveData,
     reset,
     getJournalData,
+    getTarget,
     SAVE_KEY
   };
 }

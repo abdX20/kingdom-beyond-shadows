@@ -371,6 +371,7 @@ export const KEYBINDINGS = Object.freeze({
   journal: Object.freeze(['KeyJ']),
   skills: Object.freeze(['KeyK']),
   inventory: Object.freeze(['KeyI']),
+  controlsGuide: Object.freeze(['KeyH']),
   photoMode: Object.freeze(['KeyP']),
   profiler: Object.freeze(['F3']),
   pause: Object.freeze(['Escape']),

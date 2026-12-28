@@ -48,6 +48,7 @@ import { createAIDirector } from './ai/npc_enemy_ai.js';
 import { t, LOCALE_AR } from './data/locale_ar.js';
 import { createProceduralAudio } from './audio/procedural_audio.js';
 import { createQuestDialogueSystem } from './systems/quests_dialogue.js';
+import { createWayfindingSystem } from './systems/wayfinding.js';
 import { createMenusAndHud } from './ui/menus_hud.js';
 
 // Module-scope scratch objects: never allocate inside requestAnimationFrame.
@@ -57,9 +58,9 @@ const SCRATCH_INTERACT = new THREE.Vector3();
 const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
 // Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
-const TWILIGHT_EXPOSURE_SCALE = 0.82;
-const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.62;
-const TWILIGHT_BLOOM_THRESHOLD = 1.02;
+const TWILIGHT_EXPOSURE_SCALE = 0.92;
+const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.70;
+const TWILIGHT_BLOOM_THRESHOLD = 0.98;
 const INTERACT_NAMES = Object.freeze({
   rayan_workshop: 'char_rayan',
   abu_salim: 'char_abu_salim',
@@ -522,6 +523,12 @@ export class Engine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(PALETTE.twilightDeep);
+    // Distance haze for standard PBR architecture/rigs, synced with the custom
+    // shader fog in terrain_foliage.update().
+    this.scene.fog = new THREE.FogExp2(
+      this.shared.uFogColor.value.getHex(),
+      this.shared.uFogDensity.value
+    );
 
     this.camera = new THREE.PerspectiveCamera(
       CAMERA.fov, 1, CAMERA.near, CAMERA.far
@@ -532,11 +539,11 @@ export class Engine {
   _initScene() {
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
-    const hemi = new THREE.HemisphereLight(0x4a6a9c, 0x1b1612, 0.52);
+    const hemi = new THREE.HemisphereLight(0x5d80b4, 0x241d18, 0.68);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xd9a86c, 0.92);
+    const key = new THREE.DirectionalLight(0xe2b57a, 1.05);
     key.position.copy(sunDir).multiplyScalar(420);
     key.castShadow = this.preset.shadows;
     key.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
@@ -624,7 +631,8 @@ export class Engine {
         } else {
           this.triggerEcho(origin, radius);
         }
-      }
+      },
+      onCompassPing: () => (this.wayfinding ? this.wayfinding.ping() : null)
     });
     this.ai = createAIDirector({
       scene: this.scene,
@@ -1171,6 +1179,9 @@ export class Engine {
     this.updateCamera();
     this.terrain.update(frameDt, this.camera, this.player.pos, this.architecture.state.subRealm);
     this.architecture.update(frameDt, this.shared.uTime.value);
+    if (this.wayfinding) {
+      this.wayfinding.update(frameDt, this.player, this.player.yaw, this.shared.uTime.value);
+    }
     this.updateShadowFrustum();
     this.updateHUD(frameDt);
 
@@ -1250,6 +1261,7 @@ export class Engine {
 
     this.disposeComposer();
     if (this.combat) this.combat.dispose();
+    if (this.wayfinding) this.wayfinding.dispose();
     if (this.ai) this.ai.dispose();
     if (this.playerController) this.playerController.dispose();
     if (this.terrain) this.terrain.dispose();
@@ -1358,6 +1370,16 @@ async function boot() {
       audio: engine.audio
     });
     engine.menus = createMenusAndHud({ engine, audio: engine.audio, quests: engine.quests, canvas });
+    engine.wayfinding = createWayfindingSystem({
+      scene: engine.scene,
+      hudRoot,
+      terrain: engine.terrain,
+      quests: engine.quests,
+      architecture: engine.architecture,
+      ai: engine.ai,
+      onToast: (msg) => engine.showToast(msg),
+      audio: engine.audio
+    });
     engine.menus.showTitle();
 
     await yieldToBrowser();

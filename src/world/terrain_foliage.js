@@ -372,7 +372,8 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     };
   }
 
-  function buildTerrainGrid(centerX, centerZ, size, segments, yOffset = 0) {
+  const SKIRT_DEPTH = 22;
+  function buildTerrainGrid(centerX, centerZ, size, segments, yOffset = 0, withSkirt = false) {
     const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -394,13 +395,80 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       biomes[i * 4 + 3] = b[3];
     }
     geo.setAttribute('aBiome', new THREE.BufferAttribute(biomes, 4));
+
+    // Descending perimeter skirts hide T-junction cracks between adjacent
+    // chunks built at different LOD resolutions.
+    if (withSkirt) {
+      const topCount = pos.count;
+      const row = segments + 1;
+      const skirtVerts = row * 8;
+      const newPos = new Float32Array((topCount + skirtVerts) * 3);
+      const newNorm = new Float32Array((topCount + skirtVerts) * 3);
+      const newBiome = new Float32Array((topCount + skirtVerts) * 4);
+      newPos.set(pos.array);
+      newNorm.set(norm.array);
+      newBiome.set(biomes);
+      const topIdx = geo.index.array;
+      const newIdx = new Uint16Array(topIdx.length + segments * 4 * 6);
+      newIdx.set(topIdx);
+      let vi = topCount;
+      let ii = topIdx.length;
+      for (let edge = 0; edge < 4; edge++) {
+        const base = vi;
+        for (let k = 0; k < row; k++) {
+          let ti;
+          if (edge === 0) ti = k;
+          else if (edge === 1) ti = segments + k * row;
+          else if (edge === 2) ti = segments * row + (segments - k);
+          else ti = (segments - k) * row;
+          const t3 = ti * 3;
+          const v3 = vi * 3;
+          newPos[v3] = newPos[t3];
+          newPos[v3 + 1] = newPos[t3 + 1];
+          newPos[v3 + 2] = newPos[t3 + 2];
+          newPos[v3 + 3] = newPos[t3];
+          newPos[v3 + 4] = newPos[t3 + 1] - SKIRT_DEPTH;
+          newPos[v3 + 5] = newPos[t3 + 2];
+          newNorm[v3] = newNorm[t3];
+          newNorm[v3 + 1] = newNorm[t3 + 1];
+          newNorm[v3 + 2] = newNorm[t3 + 2];
+          newNorm[v3 + 3] = newNorm[t3];
+          newNorm[v3 + 4] = newNorm[t3 + 1];
+          newNorm[v3 + 5] = newNorm[t3 + 2];
+          const t4 = ti * 4;
+          const v4 = vi * 4;
+          newBiome[v4] = newBiome[t4];
+          newBiome[v4 + 1] = newBiome[t4 + 1];
+          newBiome[v4 + 2] = newBiome[t4 + 2];
+          newBiome[v4 + 3] = newBiome[t4 + 3];
+          newBiome[v4 + 4] = newBiome[t4];
+          newBiome[v4 + 5] = newBiome[t4 + 1];
+          newBiome[v4 + 6] = newBiome[t4 + 2];
+          newBiome[v4 + 7] = newBiome[t4 + 3];
+          vi += 2;
+        }
+        // Clockwise perimeter traversal: (top, nextTop, bottom) faces outward.
+        for (let k = 0; k < segments; k++) {
+          const t0 = base + k * 2;
+          const b0 = t0 + 1;
+          const t1 = t0 + 2;
+          const b1 = t0 + 3;
+          newIdx[ii++] = t0; newIdx[ii++] = t1; newIdx[ii++] = b0;
+          newIdx[ii++] = t1; newIdx[ii++] = b1; newIdx[ii++] = b0;
+        }
+      }
+      geo.setAttribute('position', new THREE.BufferAttribute(newPos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(newNorm, 3));
+      geo.setAttribute('aBiome', new THREE.BufferAttribute(newBiome, 4));
+      geo.setIndex(new THREE.BufferAttribute(newIdx, 1));
+    }
     geo.computeBoundingSphere();
     return geo;
   }
 
   function buildChunkGeometry(cx, cz, segments) {
     const center = chunkCenter(cx, cz);
-    return buildTerrainGrid(center.x, center.z, WORLD.chunkSize, segments);
+    return buildTerrainGrid(center.x, center.z, WORLD.chunkSize, segments, 0, true);
   }
 
   // One low-res mesh spanning the whole 4km world sits 1.2m below the exact
@@ -764,7 +832,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     target.g += color.g * weight;
     target.b += color.b * weight;
   }
-  const FOG_COLORS = KINGDOMS.map((k) => new THREE.Color(k.fogColor));
+  // Lift regional twilight fog slightly so distant silhouettes stay legible.
+  const FOG_LIFT = new THREE.Color(0x354c68);
+  const FOG_COLORS = KINGDOMS.map((k) => new THREE.Color(k.fogColor).lerp(FOG_LIFT, 0.22));
   const GRASS_TINTS = [0x4b7450, 0x6b8891, 0x9c8552, 0x5b8d87, 0x7d8574]
     .map((hex) => new THREE.Color(hex));
   let rebuildBudget = 0;
@@ -774,12 +844,18 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
 
     // Regional wind & fog color interpolation across kingdom borders.
     const w = biomeWeightsAt(camera.position.x, camera.position.z);
-    SCRATCH_FOG.setHex(0x121c2d);
+    SCRATCH_FOG.setHex(0x223247);
     for (let i = 0; i < KINGDOMS.length; i++) {
       accumulateWeightedColor(SCRATCH_FOG, FOG_COLORS[i], w[i]);
     }
-    if (subRealm === 'or_noor') SCRATCH_FOG.setHex(0x0d2036);
+    if (subRealm === 'or_noor') SCRATCH_FOG.setHex(0x16324c);
     shared.uFogColor.value.lerp(SCRATCH_FOG, clamp(dt * 1.8, 0, 1));
+    // Standard PBR architecture/rigs and the scene background follow the same haze.
+    if (scene.fog) {
+      scene.fog.color.copy(shared.uFogColor.value);
+      scene.fog.density = shared.uFogDensity.value;
+    }
+    scene.background.copy(shared.uFogColor.value);
 
     const windStr = w[1] * 1.45 + w[2] * 0.9 + w[3] * 1.2 + w[0] * 0.4 + w[4] * 0.35;
     shared.uWindStrength.value = lerp(shared.uWindStrength.value, windStr, clamp(dt * 1.5, 0, 1));

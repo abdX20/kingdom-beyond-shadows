@@ -40,8 +40,8 @@ export function createWorldUniforms() {
     uSunDir: { value: new THREE.Vector3(0.45, 0.16, -0.88).normalize() },
     uSunColor: { value: new THREE.Color(0xe0b276) },
     uAmbientColor: { value: new THREE.Color(0x3d5680) },
-    uFogColor: { value: new THREE.Color(0x162132) },
-    uFogDensity: { value: 0.00155 },
+    uFogColor: { value: new THREE.Color(0x1e2c40) },
+    uFogDensity: { value: 0.00135 },
     uSkyPhase: { value: 0.32 },
     uHeartPos: { value: HEART_OF_LIGHT_POS.clone() },
     uHeartDir: { value: new THREE.Vector3(0, 0.3, -0.95).normalize() },
@@ -99,7 +99,9 @@ float kbsFbm(vec2 p) {
 }
 vec3 kbsApplyFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 fogColor, float density) {
   float d = distance(worldPos, camPos);
-  float f = 1.0 - exp(-density * density * d * d);
+  // Valleys hold more twilight mist; high ridges and the Heart Spire stay clear.
+  float heightFactor = exp(-max((worldPos.y + camPos.y) * 0.5 - 20.0, 0.0) * 0.0022);
+  float f = 1.0 - exp(-density * density * d * d * (0.65 + 0.35 * heightFactor));
   return mix(color, fogColor, clamp(f, 0.0, 1.0));
 }
 `;
@@ -264,8 +266,8 @@ export function createSkyMaterial(shared) {
         vec3 heartCol = mix(vec3(1.0, 0.80, 0.36), vec3(0.42, 0.92, 1.0), 0.38 + 0.2 * sin(uTime * 1.4));
         col += heartCol * (core + prism + halo + rays) * uHeartIntensity * flicker;
 
-        // Ground haze ties the dome into the regional fog color.
-        col = mix(col, uFogColor, (1.0 - smoothstep(-0.16, 0.03, elev)) * 0.72);
+        // Ground haze ties the dome seamlessly into the regional fog color.
+        col = mix(col, uFogColor, (1.0 - smoothstep(-0.22, 0.10, elev)) * 0.86);
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -342,8 +344,13 @@ export function createTerrainMaterial(shared) {
 
         float ndl = max(dot(N, normalize(uSunDir)), 0.0);
         float wrap = clamp((dot(N, normalize(uSunDir)) + 0.35) / 1.35, 0.0, 1.0);
-        // Twilight fill keeps mossy / earthy PBR detail readable without glare.
-        vec3 diffuse = albedo * (uAmbientColor * (0.62 + 0.30 * N.y) + uSunColor * wrap * 1.28);
+        // Twilight fill + cool counter-key keep landmarks and slopes readable.
+        vec3 fillDir = normalize(vec3(-uSunDir.x, 0.55, -uSunDir.z));
+        float counterFill = max(dot(N, fillDir), 0.0);
+        vec3 diffuse = albedo * (
+          uAmbientColor * (0.72 + 0.34 * N.y + counterFill * 0.28) +
+          uSunColor * wrap * 1.34
+        );
         vec3 H = normalize(normalize(uSunDir) + V);
         float spec = pow(max(dot(N, H), 0.0), mix(8.0, 96.0, 1.0 - orm.r)) * (0.08 + orm.g * 0.55) * ndl;
         vec3 color = diffuse + uSunColor * spec;

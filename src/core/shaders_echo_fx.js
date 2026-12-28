@@ -220,7 +220,7 @@ export function createVolumetricConeMaterial(options = {}) {
       uColor: { value: new THREE.Color(options.color || 0xffc978) },
       uIntensity: { value: options.intensity !== undefined ? options.intensity : 1.0 },
       uFadeRange: { value: options.fadeRange || 60.0 },
-      uFogDensity: { value: 0.00135 },
+      uFogDensity: options.fogDensity || { value: 0.00135 },
       uSeed: { value: options.seed || 0 }
     },
     vertexShader: /* glsl */`

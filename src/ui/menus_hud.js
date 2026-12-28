@@ -3,11 +3,102 @@
  * DOM/Canvas only, no external assets.
  */
 import { t } from '../data/locale_ar.js';
-import { GRAPHICS_PRESETS } from '../core/config.js';
+import { ACTIONS, GRAPHICS_PRESETS, KEYBINDINGS } from '../core/config.js';
 
 const SAVE_KEY = 'kbs_m4_save_v1';
 
+// Controls guide is derived from the real KEYBINDINGS / ACTION_LIST tables.
+const KEY_LABELS = Object.freeze({
+  Mouse0: 'key_mouse_left',
+  Mouse0Hold: 'key_mouse_hold',
+  Mouse1: 'key_mouse_right',
+  Mouse2: 'key_mouse_middle',
+  ShiftLeft: 'key_shift',
+  ShiftRight: 'key_shift',
+  ControlLeft: 'key_ctrl',
+  ControlRight: 'key_ctrl',
+  Space: 'key_space',
+  Tab: 'key_tab',
+  Escape: 'key_esc',
+  ArrowUp: 'key_arrow_up',
+  ArrowDown: 'key_arrow_down',
+  ArrowLeft: 'key_arrow_left',
+  ArrowRight: 'key_arrow_right'
+});
+
+const CONTROL_GROUPS = Object.freeze([
+  Object.freeze({
+    cat: 'controls_cat_movement',
+    rows: Object.freeze([
+      Object.freeze({ labelKey: 'controls_move', actions: ['moveForward', 'moveLeft', 'moveBackward', 'moveRight'] }),
+      Object.freeze({ labelKey: 'controls_sprint', actions: ['sprint'] }),
+      Object.freeze({ labelKey: 'controls_jump', actions: ['jump'] }),
+      Object.freeze({ labelKey: 'controls_crouch', actions: ['crouch'] })
+    ])
+  }),
+  Object.freeze({
+    cat: 'controls_cat_combat',
+    rows: Object.freeze([
+      Object.freeze({ labelKey: 'controls_light', actions: ['lightAttack'] }),
+      Object.freeze({ labelKey: 'controls_heavy', actions: ['heavyAttack'] }),
+      Object.freeze({ labelKey: 'controls_parry', actions: ['parry'] }),
+      Object.freeze({ labelKey: 'controls_lockon', actions: ['lockOn'] })
+    ])
+  }),
+  Object.freeze({
+    cat: 'controls_cat_echo',
+    rows: Object.freeze([
+      Object.freeze({ labelKey: 'controls_interact', actions: ['interact'] }),
+      Object.freeze({ labelKey: 'controls_echo', actions: ['echoVision'] }),
+      Object.freeze({ labelKey: 'controls_burst', actions: ['memoryBurst'] }),
+      Object.freeze({ labelKey: 'controls_select_gadget', actions: ['gadget1', 'gadget2', 'gadget3', 'gadget4'] }),
+      Object.freeze({ labelKey: 'controls_use_gadget', actions: ['useGadget'] }),
+      Object.freeze({ labelKey: 'controls_heal', actions: ['heal'] }),
+      Object.freeze({ labelKey: 'controls_tonic', actions: ['focusTonic'] })
+    ])
+  }),
+  Object.freeze({
+    cat: 'controls_cat_ui',
+    rows: Object.freeze([
+      Object.freeze({ labelKey: 'controls_map', actions: ['map'] }),
+      Object.freeze({ labelKey: 'controls_journal', actions: ['journal'] }),
+      Object.freeze({ labelKey: 'controls_guide', actions: ['controlsGuide'] }),
+      Object.freeze({ labelKey: 'controls_photo', actions: ['photoMode'] }),
+      Object.freeze({ labelKey: 'controls_profiler', actions: ['profiler'] }),
+      Object.freeze({ labelKey: 'controls_pause', actions: ['pause'] }),
+      Object.freeze({ labelKey: 'controls_lut', actions: ['lutMood1', 'lutMood2', 'lutMood3', 'lutMood4'] })
+    ])
+  })
+]);
+
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+function keyLabel(code) {
+  const localeKey = KEY_LABELS[code];
+  if (localeKey) return t(localeKey);
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
+function formatRowKeys(row, compact) {
+  const out = [];
+  for (let i = 0; i < row.actions.length; i++) {
+    const action = row.actions[i];
+    if (!(action in ACTIONS)) continue;
+    const codes = KEYBINDINGS[action] || [];
+    if (compact && row.actions.length > 1 && codes.length) {
+      const label = keyLabel(codes[0]);
+      if (out.indexOf(label) === -1) out.push(label);
+    } else {
+      for (let j = 0; j < codes.length; j++) {
+        const label = keyLabel(codes[j]);
+        if (out.indexOf(label) === -1) out.push(label);
+      }
+    }
+  }
+  return out.join(' / ');
+}
 
 export function createMenusAndHud({ engine, audio, quests, canvas }) {
   const root = document.createElement('div');
@@ -36,6 +127,19 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     .kbs-map .dot{position:absolute;width:10px;height:10px;border-radius:50%;transform:translate(-50%,-50%);background:#7fe6ff;box-shadow:0 0 10px #7fe6ff;}
     .kbs-map .king{position:absolute;transform:translate(-50%,-50%);color:#e8d9b0;font-size:12px;white-space:nowrap;text-shadow:0 1px 6px #000;}
     .kbs-map .player{background:#f2d79f;box-shadow:0 0 12px #f2d79f;width:12px;height:12px;}
+    .kbs-map .quest{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%) rotate(45deg);background:#ffd97a;box-shadow:0 0 16px #ffd97a,0 0 28px rgba(255,217,122,.6);border:1px solid #fff4d6;animation:kbs-map-pulse 1.2s ease-in-out infinite;}
+    .kbs-map .quest-label{position:absolute;transform:translate(-50%,-160%);color:#ffe9b0;font-size:11px;white-space:nowrap;text-shadow:0 1px 6px #000;}
+    .kbs-map .arrow{position:absolute;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:14px solid #f2d79f;transform-origin:50% 72%;filter:drop-shadow(0 0 6px #f2d79f);}
+    .kbs-map .north{position:absolute;top:6px;left:50%;transform:translateX(-50%);color:#f2d79f;font-size:12px;font-weight:700;text-shadow:0 1px 6px #000;}
+    .kbs-map .label{position:absolute;transform:translate(-50%,-50%);color:#c8d9ec;font-size:10px;white-space:nowrap;text-shadow:0 1px 5px #000;pointer-events:none;}
+    .kbs-ctrl-group{margin:10px 0 12px;}
+    .kbs-ctrl-cat{color:#f2d79f;font-size:13px;font-weight:700;border-bottom:1px solid rgba(217,178,106,.28);padding-bottom:4px;margin-bottom:6px;}
+    .kbs-ctrl-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 0;font-size:13px;}
+    .kbs-ctrl-keys{color:#7fe6ff;font-family:Consolas,monospace;font-size:12px;text-align:left;direction:ltr;white-space:nowrap;}
+    .kbs-ctrl-name{color:#f2e7cf;text-align:right;}
+    .kbs-ctrl-note{font-size:11px;color:#b9c6d8;line-height:1.7;margin-top:4px;}
+    .kbs-ctrl-compact .kbs-ctrl-row{padding:2px 0;font-size:12px;}
+    @keyframes kbs-map-pulse{0%,100%{box-shadow:0 0 12px #ffd97a;}50%{box-shadow:0 0 24px #ffd97a,0 0 36px rgba(255,217,122,.75);}}
   `;
   document.head.appendChild(style);
 
@@ -49,7 +153,7 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       <button class="kbs-btn" id="kbs-new">${t('menu_new_game')}</button>
       <button class="kbs-btn" id="kbs-continue">${t('menu_continue')}</button>
       <button class="kbs-btn" id="kbs-settings">${t('menu_settings')}</button>
-      <div class="kbs-muted" style="margin-top:14px;">WASD الحركة · F تفاعل · V بصيرة الأثر · 1-4 الأدوات · J السجل · M الخريطة · Esc إيقاف</div>
+      <div class="kbs-muted" style="margin-top:14px;line-height:2;">${t('title_key_hints')}</div>
     </div>`;
   root.appendChild(titleOverlay);
 
@@ -61,9 +165,11 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
   const modalCard = modalOverlay.querySelector('#kbs-modal-card');
 
   const state = {
-    mode: 'title', // title | playing | pause | settings | journal | map
+    mode: 'title', // title | playing | pause | settings | journal | map | controls
     sensitivity: 1.0,
-    preset: 'high'
+    preset: 'high',
+    compactControls: false,
+    controlsFrom: 'pause'
   };
 
   function hasSave() { try { return !!localStorage.getItem(SAVE_KEY); } catch (_) { return false; } }
@@ -162,15 +268,27 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
 
   function showToast(msg) { if (engine && engine.showToast) engine.showToast(msg); }
 
+  function requestLock() {
+    if (document.pointerLockElement === canvas || !canvas.requestPointerLock) return;
+    try {
+      const result = canvas.requestPointerLock();
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+    } catch (_) {
+      // Pointer lock may be unavailable in embedded/headless contexts.
+    }
+  }
+
   function setMode(mode) {
     state.mode = mode;
     titleOverlay.classList.toggle('show', mode === 'title');
-    modalOverlay.classList.toggle('show', mode === 'pause' || mode === 'settings' || mode === 'journal' || mode === 'map');
+    modalOverlay.classList.toggle('show', mode === 'pause' || mode === 'settings' ||
+      mode === 'journal' || mode === 'map' || mode === 'controls');
     engine.setPaused(mode !== 'playing');
     if (mode === 'pause') renderPause();
     if (mode === 'settings') renderSettings();
     if (mode === 'journal') renderJournal();
     if (mode === 'map') renderMap();
+    if (mode === 'controls') renderControls(state.compactControls);
     // pointer lock release on menus
     if (mode !== 'playing' && document.pointerLockElement) {
       try { document.exitPointerLock(); } catch (_) {}
@@ -178,6 +296,11 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     if (mode === 'playing') {
       canvas.focus();
     }
+  }
+
+  function resumePlay() {
+    setMode('playing');
+    requestLock();
   }
 
   function startNewGame() {
@@ -204,12 +327,12 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       if (engine.architecture.clues) for (const c of engine.architecture.clues) { c.collected = false; if (c.mesh) c.mesh.visible = true; }
     }
     saveGame(false);
-    setMode('playing');
+    resumePlay();
   }
 
   function continueGame() {
     const ok = loadGame(true);
-    if (ok) setMode('playing');
+    if (ok) resumePlay();
     else showToast(t('save_empty'));
   }
 
@@ -223,13 +346,20 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       <button class="kbs-btn" id="ui-settings2">${t('menu_settings')}</button>
       <button class="kbs-btn" id="ui-journal">${t('tab_quests')}</button>
       <button class="kbs-btn" id="ui-map">${t('tab_map')}</button>
+      <button class="kbs-btn" id="ui-controls">${t('tab_controls')}</button>
       <button class="kbs-btn" id="ui-title">${t('menu_quit_title')}</button>`;
-    modalCard.querySelector('#ui-resume').onclick = () => { audio.playUi(); setMode('playing'); };
+    modalCard.querySelector('#ui-resume').onclick = () => { audio.playUi(); resumePlay(); };
     modalCard.querySelector('#ui-save').onclick = () => { audio.playUi(); saveGame(true); };
-    modalCard.querySelector('#ui-load').onclick = () => { audio.playUi(); loadGame(true); setMode('playing'); };
+    modalCard.querySelector('#ui-load').onclick = () => { audio.playUi(); loadGame(true); resumePlay(); };
     modalCard.querySelector('#ui-settings2').onclick = () => { audio.playUi(); setMode('settings'); };
     modalCard.querySelector('#ui-journal').onclick = () => { audio.playUi(); setMode('journal'); };
     modalCard.querySelector('#ui-map').onclick = () => { audio.playUi(); setMode('map'); };
+    modalCard.querySelector('#ui-controls').onclick = () => {
+      audio.playUi();
+      state.compactControls = false;
+      state.controlsFrom = 'pause';
+      setMode('controls');
+    };
     modalCard.querySelector('#ui-title').onclick = () => { audio.playUi(); saveGame(false); setMode('title'); };
   }
 
@@ -271,12 +401,44 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     modalCard.querySelector('#journal-back').onclick = () => { audio.playUi(); setMode('pause'); };
   }
 
+  function renderControls(compact = false) {
+    let groupsHtml = '';
+    for (let g = 0; g < CONTROL_GROUPS.length; g++) {
+      const group = CONTROL_GROUPS[g];
+      let rowsHtml = '';
+      for (let r = 0; r < group.rows.length; r++) {
+        const row = group.rows[r];
+        rowsHtml += `<div class="kbs-ctrl-row"><span class="kbs-ctrl-name">${t(row.labelKey)}</span>` +
+          `<span class="kbs-ctrl-keys">${formatRowKeys(row, compact)}</span></div>`;
+      }
+      groupsHtml += `<div class="kbs-ctrl-group"><div class="kbs-ctrl-cat">${t(group.cat)}</div>${rowsHtml}</div>`;
+    }
+    const notes = compact
+      ? [t('controls_note_heavy'), t('controls_note_ui')]
+      : [
+        t('controls_note_heavy'), t('controls_note_interact'),
+        t('controls_note_sprint'), t('controls_note_gadget'), t('controls_note_ui')
+      ];
+    modalCard.innerHTML = `
+      <div class="kbs-title" style="font-size:28px;">${compact ? t('controls_quick_title') : t('controls_title')}</div>
+      <div class="${compact ? 'kbs-ctrl-compact' : ''}">${groupsHtml}</div>
+      <div class="kbs-ctrl-note">${notes.join('<br>')}</div>
+      <div style="margin-top:14px;"><button class="kbs-btn small" id="controls-close">${t('controls_close')}</button></div>`;
+    modalCard.querySelector('#controls-close').onclick = () => {
+      audio.playUi();
+      if (state.controlsFrom === 'playing') resumePlay();
+      else setMode('pause');
+    };
+  }
+
   function renderMap() {
     const px = engine.player.pos.x;
     const pz = engine.player.pos.z;
     // world bounds -2000..2000 map to 0..100%
     const toPct = (x, z) => ({ left: ((x + 2000) / 4000) * 100, top: ((z + 2000) / 4000) * 100 });
     const player = toPct(px, pz);
+    const yawDeg = (engine.player.yaw * 180 / Math.PI).toFixed(1);
+    const questTarget = engine.wayfinding ? engine.wayfinding.getTarget() : null;
     const kingdoms = [
       { name: t('kingdom_elora'), x: -1000, z: -300 },
       { name: t('kingdom_varion'), x: 600, z: -1250 },
@@ -287,13 +449,24 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     const marks = [
       { name: t('poi_ash_village'), x: -1220, z: -340 },
       { name: t('poi_clocktower'), x: -1040, z: 120 },
-      { name: t('poi_guardian_citadel'), x: 360, z: -1275 },
-      { name: t('poi_sunken_city'), x: 1495, z: 1045 },
-      { name: t('poi_unsinkable_ship'), x: -900, z: 1550 },
-      { name: t('poi_heart_spire'), x: 0, z: -10 }
+      { name: t('poi_eastern_cave'), x: -610, z: -150 },
+      { name: t('poi_memory_library'), x: -860, z: 390 },
+      { name: t('poi_guardian_citadel'), x: 640, z: -1280 },
+      { name: t('poi_sunken_city'), x: 1280, z: 620 },
+      { name: t('poi_unsinkable_ship'), x: -1450, z: 1750 },
+      { name: t('poi_heart_spire'), x: 0, z: -60 }
     ];
     const kHtml = kingdoms.map(k => { const p = toPct(k.x, k.z); return `<div class="king" style="left:${p.left}%;top:${p.top}%;">${k.name}</div>`; }).join('');
-    const mHtml = marks.map(m => { const p = toPct(m.x, m.z); return `<div class="dot" title="${m.name}" style="left:${p.left}%;top:${p.top}%;"></div>`; }).join('');
+    const mHtml = marks.map(m => {
+      const p = toPct(m.x, m.z);
+      return `<div class="dot" title="${m.name}" style="left:${p.left}%;top:${p.top}%;"></div>` +
+        `<div class="label" style="left:${p.left}%;top:${(p.top + 3.2).toFixed(1)}%;">${m.name}</div>`;
+    }).join('');
+    const qHtml = questTarget ? (() => {
+      const p = toPct(questTarget.x, questTarget.z);
+      return `<div class="quest" title="${t('map_quest_marker')}" style="left:${p.left}%;top:${p.top}%;"></div>` +
+        `<div class="quest-label" style="left:${p.left}%;top:${p.top}%;"><strong>${questTarget.name}</strong></div>`;
+    })() : '';
     modalCard.innerHTML = `
       <div class="kbs-title" style="font-size:28px;">${t('map_title')}</div>
       <div class="kbs-muted" style="margin-bottom:8px;">${t('map_hint')}</div>
@@ -304,11 +477,14 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
           radial-gradient(circle at 75% 65%, rgba(217,178,106,.18), transparent 30%),
           radial-gradient(circle at 25% 75%, rgba(70,130,180,.18), transparent 28%),
           radial-gradient(circle at 50% 45%, rgba(160,150,210,.16), transparent 18%);"></div>
+        <div class="north">▲ ${t('map_north')}</div>
         ${kHtml}
         ${mHtml}
-        <div class="dot player" style="left:${player.left}%;top:${player.top}%;"></div>
+        ${qHtml}
+        <div class="arrow" title="${t('map_legend_player')}" style="left:${player.left}%;top:${player.top}%;transform:translate(-50%,-72%) rotate(${yawDeg}deg);"></div>
       </div>
-      <div style="margin-top:10px;" class="kbs-muted">${t('hud_active_quest')}: ${quests.getJournalData().activeTitle || '—'}</div>
+      <div style="margin-top:10px;" class="kbs-muted">${t('map_legend_player')} ▲ · ${t('map_legend_landmark')} ● · ${t('map_quest_marker')} ◆</div>
+      <div style="margin-top:6px;" class="kbs-muted">${t('hud_active_quest')}: ${quests.getJournalData().activeTitle || '—'}</div>
       <div style="margin-top:12px;"><button class="kbs-btn small" id="map-back">${t('settings_back')}</button></div>`;
     modalCard.querySelector('#map-back').onclick = () => { audio.playUi(); setMode('pause'); };
   }
@@ -328,8 +504,31 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         e.preventDefault();
       } else if (state.mode === 'pause') {
         audio.playUi(); setMode('playing'); e.preventDefault();
+      } else if (state.mode === 'controls') {
+        audio.playUi();
+        if (state.controlsFrom === 'playing') resumePlay(); else setMode('pause');
+        e.preventDefault();
       } else if (state.mode === 'settings' || state.mode === 'journal' || state.mode === 'map') {
         audio.playUi(); setMode(state.wasTitleSettings && state.mode === 'settings' ? 'title' : 'pause'); e.preventDefault();
+      }
+    }
+    if (e.code === 'KeyH' && !quests.isActive()) {
+      if (state.mode === 'playing') {
+        audio.playUi();
+        state.compactControls = true;
+        state.controlsFrom = 'playing';
+        setMode('controls');
+        e.preventDefault();
+      } else if (state.mode === 'controls') {
+        audio.playUi();
+        if (state.controlsFrom === 'playing') resumePlay(); else setMode('pause');
+        e.preventDefault();
+      } else if (state.mode === 'pause') {
+        audio.playUi();
+        state.compactControls = false;
+        state.controlsFrom = 'pause';
+        setMode('controls');
+        e.preventDefault();
       }
     }
     if (state.mode === 'playing' && !quests.isActive()) {
@@ -348,10 +547,11 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     }
   }, { passive: false });
 
-  // resume audio on first gesture
+  // resume audio & reclaim pointer lock on canvas gesture
   const resumeOnce = async () => { await audio.resume(); };
   window.addEventListener('pointerdown', resumeOnce);
   window.addEventListener('keydown', resumeOnce);
+  canvas.addEventListener('click', () => { if (state.mode === 'playing') requestLock(); });
 
   function isGameplayBlocked() {
     return state.mode !== 'playing' || quests.isActive();

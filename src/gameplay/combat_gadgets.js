@@ -22,7 +22,7 @@ export const GADGETS = Object.freeze([
   { id: 'bell', slot: 3, nameKey: 'gadget_4_name', descKey: 'gadget_4_desc' }
 ]);
 
-export function createCombatAndGadgets({ scene, shared, playerController, world, architecture, onToast, onEcho }) {
+export function createCombatAndGadgets({ scene, shared, playerController, world, architecture, onToast, onEcho, onCompassPing }) {
   const player = playerController.player;
   const state = {
     equipped: 0,
@@ -161,7 +161,18 @@ export function createCombatAndGadgets({ scene, shared, playerController, world,
   }
 
   function useCompass() {
-    // Ping nearest unsolved puzzle or uncollected Sixth World clue shard.
+    // Prefer the active quest waypoint; fall back to nearest puzzle or clue shard.
+    if (typeof onCompassPing === 'function') {
+      const guided = onCompassPing();
+      if (guided) {
+        state.compass.active = true;
+        state.compass.pingTimer = 6.0;
+        state.compass.target.set(guided.x, player.feetY + 1.0, guided.z);
+        compassMarker.visible = true;
+        compassMarker.material.opacity = 0.9;
+        return true;
+      }
+    }
     const src = player.pos;
     let best = null;
     let bestD = Infinity;
