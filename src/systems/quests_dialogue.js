@@ -61,6 +61,14 @@ const QUESTS = Object.freeze([
   }
 ]);
 
+const LANDMARKS = Object.freeze([
+  ['memory_library', -860, 390],
+  ['guardian_citadel', 360, -1275],
+  ['sunken_city', 1495, 1045],
+  ['unsinkable_ship', -900, 1550],
+  ['heart_spire', 0, -10]
+]);
+
 const DIALOGUES = {
   rayan_workshop: {
     speakerKey: 'char_rayan',
@@ -328,17 +336,11 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     }
     // Generic landmark visits by position
     if (playerPos) {
-      const lm = [
-        ['memory_library', -860, 390],
-        ['guardian_citadel', 360, -1275],
-        ['sunken_city', 1495, 1045],
-        ['unsinkable_ship', -900, 1550],
-        ['heart_spire', 0, -10]
-      ];
-      for (let i = 0; i < lm.length; i++) {
-        const dx = playerPos.x - lm[i][1];
-        const dz = playerPos.z - lm[i][2];
-        if (dx * dx + dz * dz < 120 * 120) markLandmarkVisited(lm[i][0]);
+      for (let i = 0; i < LANDMARKS.length; i++) {
+        const lm = LANDMARKS[i];
+        const dx = playerPos.x - lm[1];
+        const dz = playerPos.z - lm[2];
+        if (dx * dx + dz * dz < 120 * 120) markLandmarkVisited(lm[0]);
       }
     }
     return false;
@@ -349,13 +351,17 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
       if (state.shownChars < state.fullText.length) {
         state.typeTimer -= dt;
         const speed = 34; // chars per sec
+        let changed = false;
         while (state.typeTimer <= 0 && state.shownChars < state.fullText.length) {
           state.shownChars++;
           state.typeTimer += 1 / speed;
+          changed = true;
         }
-        if (state.shownChars > state.fullText.length) state.shownChars = state.fullText.length;
-        renderText();
-        if (state.shownChars >= state.fullText.length) renderChoices();
+        if (state.shownChars > state.fullText.length) { state.shownChars = state.fullText.length; changed = true; }
+        if (changed) {
+          renderText();
+          if (state.shownChars >= state.fullText.length) renderChoices();
+        }
       }
       return;
     }
