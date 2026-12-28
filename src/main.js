@@ -599,7 +599,7 @@ export class Engine {
     this.player = this.playerController.player;
     const naderRig = createCharacterRig('nader', this.textures);
     this.playerController.setRig(naderRig);
-    this.player.pendant = naderRig.pendant;
+    this.player.pendant = naderRig.pendant.pendant;
 
     this.combat = createCombatAndGadgets({
       scene: this.scene,
@@ -1060,7 +1060,9 @@ export class Engine {
     if (this.ai) this.ai.update(simDt, this.player, this.input);
 
     this.shared.uPlayerPos.value.copy(this.player.pos);
-    if (this.player.pendant) this.player.pendant.rotation.y = this.simTime * 1.7;
+    if (this.player.pendant && this.player.pendant.rotation) {
+      this.player.pendant.rotation.y = this.simTime * 1.7;
+    }
   }
 
   updateCamera() {
