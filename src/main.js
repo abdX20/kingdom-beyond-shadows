@@ -55,6 +55,10 @@ const SCRATCH_CAM_TARGET = new THREE.Vector3();
 const SCRATCH_CAM_LOOK = new THREE.Vector3();
 const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
+// Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
+const TWILIGHT_EXPOSURE_SCALE = 0.82;
+const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.62;
+const TWILIGHT_BLOOM_THRESHOLD = 1.02;
 const INTERACT_NAMES = Object.freeze({
   rayan_workshop: 'char_rayan',
   abu_salim: 'char_abu_salim',
@@ -493,7 +497,7 @@ export class Engine {
     // ACES filmic tone mapping + sRGB conversion happen inside the final LUT pass.
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = this.preset.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Manual reset once per rendered frame so profiler counts reflection + composer passes.
     this.renderer.info.autoReset = false;
 
@@ -509,11 +513,11 @@ export class Engine {
   _initScene() {
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
-    const hemi = new THREE.HemisphereLight(0x96beff, 0x2a1d14, 0.95);
+    const hemi = new THREE.HemisphereLight(0x4a6a9c, 0x1b1612, 0.52);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xffd9a0, 1.95);
+    const key = new THREE.DirectionalLight(0xd9a86c, 0.92);
     key.position.copy(sunDir).multiplyScalar(420);
     key.castShadow = this.preset.shadows;
     key.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
@@ -686,16 +690,16 @@ export class Engine {
 
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      this.preset.bloomStrength,
+      this.preset.bloomStrength * TWILIGHT_BLOOM_STRENGTH_SCALE,
       this.preset.bloomRadius,
-      this.preset.bloomThreshold
+      Math.max(this.preset.bloomThreshold, TWILIGHT_BLOOM_THRESHOLD)
     );
     this.bloomPass.enabled = this.preset.bloom;
     this.composer.addPass(this.bloomPass);
 
     this.lutPass = new ShaderPass(createFilmicLUTShader());
     this.lutPass.uniforms.uChromaticPulse = this.chromaticPulse;
-    this.lutPass.uniforms.uExposure.value = this.preset.exposure;
+    this.lutPass.uniforms.uExposure.value = this.preset.exposure * TWILIGHT_EXPOSURE_SCALE;
     this.lutPass.uniforms.uLutMood.value = this.lutMood;
     this.composer.addPass(this.lutPass);
   }
@@ -722,11 +726,13 @@ export class Engine {
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = this.preset.bloom;
-      this.bloomPass.strength = this.preset.bloomStrength;
+      this.bloomPass.strength = this.preset.bloomStrength * TWILIGHT_BLOOM_STRENGTH_SCALE;
       this.bloomPass.radius = this.preset.bloomRadius;
-      this.bloomPass.threshold = this.preset.bloomThreshold;
+      this.bloomPass.threshold = Math.max(this.preset.bloomThreshold, TWILIGHT_BLOOM_THRESHOLD);
     }
-    if (this.lutPass) this.lutPass.uniforms.uExposure.value = this.preset.exposure;
+    if (this.lutPass) {
+      this.lutPass.uniforms.uExposure.value = this.preset.exposure * TWILIGHT_EXPOSURE_SCALE;
+    }
     if (this.terrain) this.terrain.applyPreset(this.preset);
     if (this.architecture) this.architecture.applyPreset(this.preset);
 

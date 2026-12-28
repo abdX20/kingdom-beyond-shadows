@@ -38,14 +38,14 @@ export function createWorldUniforms() {
   return {
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(0.45, 0.16, -0.88).normalize() },
-    uSunColor: { value: new THREE.Color(0xffd9a0) },
-    uAmbientColor: { value: new THREE.Color(0x4e6a9c) },
-    uFogColor: { value: new THREE.Color(0x1b2738) },
-    uFogDensity: { value: 0.00135 },
+    uSunColor: { value: new THREE.Color(0xe0b276) },
+    uAmbientColor: { value: new THREE.Color(0x3d5680) },
+    uFogColor: { value: new THREE.Color(0x162132) },
+    uFogDensity: { value: 0.00155 },
     uSkyPhase: { value: 0.32 },
     uHeartPos: { value: HEART_OF_LIGHT_POS.clone() },
     uHeartDir: { value: new THREE.Vector3(0, 0.3, -0.95).normalize() },
-    uHeartIntensity: { value: 1.0 },
+    uHeartIntensity: { value: 0.55 },
     uWindDir: { value: new THREE.Vector2(0.8, 0.6).normalize() },
     uWindStrength: { value: 0.55 },
     uPlayerPos: { value: new THREE.Vector3(-1180, 20, -340) },
@@ -200,33 +200,33 @@ export function createSkyMaterial(shared) {
 
         // Rayleigh scattering tint across Silver-Indigo Dawn, Pale Amber
         // Twilight, Bruised Violet Dusk, and Deep Starlit Night.
-        vec3 zenithDawn = vec3(0.11, 0.17, 0.33);
-        vec3 zenithDusk = vec3(0.13, 0.09, 0.24);
-        vec3 zenithNight = vec3(0.018, 0.026, 0.065);
+        vec3 zenithDawn = vec3(0.018, 0.030, 0.072);
+        vec3 zenithDusk = vec3(0.022, 0.016, 0.052);
+        vec3 zenithNight = vec3(0.004, 0.007, 0.020);
         vec3 zenith = mix(zenithDawn, zenithDusk, dusk);
         zenith = mix(zenith, zenithNight, night);
 
-        vec3 horizonDawn = vec3(0.42, 0.49, 0.62);
-        vec3 horizonDusk = vec3(0.62, 0.38, 0.24);
-        vec3 horizonNight = vec3(0.075, 0.095, 0.17);
+        vec3 horizonDawn = vec3(0.095, 0.115, 0.175);
+        vec3 horizonDusk = vec3(0.170, 0.095, 0.065);
+        vec3 horizonNight = vec3(0.018, 0.026, 0.050);
         vec3 horizon = mix(horizonDawn, horizonDusk, dusk);
         horizon = mix(horizon, horizonNight, night);
 
         float rayleigh = pow(1.0 - max(elev, 0.0), 2.6);
         vec3 col = mix(zenith, horizon, rayleigh);
 
-        // Mie forward scattering: warm twilight halo, never harsh noon glare.
+        // Mie forward scattering: restrained amber dusk halo, never white glare.
         float mu = max(dot(dir, normalize(uSunDir)), 0.0);
-        float mie = pow(mu, 8.0) * 0.34 + pow(mu, 72.0) * 1.15;
-        vec3 mieTint = mix(vec3(1.0, 0.72, 0.42), uSunColor, 0.45);
-        col += mieTint * mie * (1.0 - night * 0.78) * (0.65 + rayleigh * 0.75);
+        float mie = pow(mu, 8.0) * 0.12 + pow(mu, 72.0) * 0.42;
+        vec3 mieTint = mix(vec3(0.85, 0.48, 0.22), uSunColor, 0.35);
+        col += mieTint * mie * (1.0 - night * 0.78) * (0.45 + rayleigh * 0.45);
 
         // Soft procedural twilight cloud banks.
         if (elev > -0.02) {
           vec2 cloudUv = dir.xz / (elev + 0.34) * 0.72 + vec2(uTime * 0.004, uTime * 0.002);
           float clouds = kbsFbm(cloudUv * 1.6);
-          float veil = smoothstep(0.52, 0.78, clouds) * smoothstep(0.0, 0.22, elev) * 0.24;
-          col = mix(col, mix(vec3(0.42, 0.44, 0.56), mieTint, mu * 0.5), veil);
+          float veil = smoothstep(0.52, 0.78, clouds) * smoothstep(0.0, 0.22, elev) * 0.16;
+          col = mix(col, mix(vec3(0.09, 0.10, 0.16), mieTint, mu * 0.4), veil);
         }
 
         // Multi-layer procedural stars with the intentional southern void:
@@ -248,19 +248,19 @@ export function createSkyMaterial(shared) {
           float twinkle = 0.7 + 0.3 * sin(uTime * (1.6 + r * 6.0) + r * 43.0);
           stars += star * disc * twinkle * (layer == 0 ? 1.3 : 0.75);
         }
-        stars *= horizonMask * voidMask * (0.22 + night * 0.95 + dusk * 0.35);
+        stars *= horizonMask * voidMask * (0.10 + night * 0.65 + dusk * 0.12);
         col += mix(vec3(0.78, 0.88, 1.0), vec3(1.0, 0.88, 0.68), kbsHash21(floor(starUv * 180.0))) * stars;
 
         // Haunting faint violet rim around the starless gap.
-        col += vec3(0.10, 0.06, 0.16) * exp(-pow((ang - 0.265) / 0.035, 2.0)) * horizonMask * 0.5;
+        col += vec3(0.04, 0.025, 0.07) * exp(-pow((ang - 0.265) / 0.035, 2.0)) * horizonMask * 0.5;
 
         // Distant Heart of Light (قلب النور) beacon above Arcadia's Spire.
         float hDot = max(dot(dir, normalize(uHeartDir)), 0.0);
         float flicker = 0.86 + 0.10 * sin(uTime * 3.3) + 0.05 * sin(uTime * 11.7);
-        float core = pow(hDot, 14000.0) * 7.0;
-        float prism = pow(hDot, 420.0) * 1.35;
-        float halo = pow(hDot, 46.0) * 0.34;
-        float rays = pow(hDot, 130.0) * (0.5 + 0.5 * sin(atan(dir.x, dir.z) * 12.0 + uTime * 0.35)) * 0.4;
+        float core = pow(hDot, 14000.0) * 2.6;
+        float prism = pow(hDot, 420.0) * 0.55;
+        float halo = pow(hDot, 46.0) * 0.14;
+        float rays = pow(hDot, 130.0) * (0.5 + 0.5 * sin(atan(dir.x, dir.z) * 12.0 + uTime * 0.35)) * 0.16;
         vec3 heartCol = mix(vec3(1.0, 0.80, 0.36), vec3(0.42, 0.92, 1.0), 0.38 + 0.2 * sin(uTime * 1.4));
         col += heartCol * (core + prism + halo + rays) * uHeartIntensity * flicker;
 
@@ -342,7 +342,8 @@ export function createTerrainMaterial(shared) {
 
         float ndl = max(dot(N, normalize(uSunDir)), 0.0);
         float wrap = clamp((dot(N, normalize(uSunDir)) + 0.35) / 1.35, 0.0, 1.0);
-        vec3 diffuse = albedo * (uAmbientColor * (0.42 + 0.25 * N.y) + uSunColor * wrap * 1.18);
+        // Twilight fill keeps mossy / earthy PBR detail readable without glare.
+        vec3 diffuse = albedo * (uAmbientColor * (0.62 + 0.30 * N.y) + uSunColor * wrap * 1.28);
         vec3 H = normalize(normalize(uSunDir) + V);
         float spec = pow(max(dot(N, H), 0.0), mix(8.0, 96.0, 1.0 - orm.r)) * (0.08 + orm.g * 0.55) * ndl;
         vec3 color = diffuse + uSunColor * spec;
@@ -453,34 +454,36 @@ ${buildGerstnerGLSL()}
         vec3 V = normalize(cameraPosition - vWorldPos);
         float depth = max(0.0, uSeaLevel - terrainHeightAt(vWorldPos.xz));
 
-        // Beer-Lambert turquoise-to-abyssal absorption.
-        vec3 shallow = vec3(0.09, 0.48, 0.52);
-        vec3 abyss = vec3(0.012, 0.045, 0.095);
+        // Beer-Lambert twilight teal-to-abyssal absorption: deep navy / indigo.
+        vec3 shallow = vec3(0.032, 0.105, 0.145);
+        vec3 abyss = vec3(0.006, 0.014, 0.038);
         vec3 water = mix(abyss, shallow, exp(-depth * 0.075));
-        water *= vec3(0.52, 0.76, 0.90);
+        water *= vec3(0.55, 0.68, 0.92);
 
-        // Scalable planar reflection with Schlick Fresnel + ripple distortion.
+        // Restrained planar reflection with Schlick Fresnel + ripple distortion.
         vec2 ripple = vec2(
           kbsFbm(vWorldPos.xz * 0.22 + vec2(uTime * 0.35, 0.0)),
           kbsFbm(vWorldPos.xz * 0.22 - vec2(0.0, uTime * 0.31))
         ) - 0.5;
         vec2 ruv = vReflectCoord.xy / max(vReflectCoord.w, 0.0001) + ripple * 0.032;
         vec3 reflection = texture2D(uReflectionMap, clamp(ruv, 0.002, 0.998)).rgb;
+        // Cap HDR sky highlights and cool the reflection so water never washes white.
+        reflection = min(reflection, vec3(0.75)) * vec3(0.30, 0.42, 0.66);
         float f0 = 0.02;
         float fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-        vec3 color = mix(water, reflection, clamp(fresnel * 1.55 * uReflectionStrength, 0.0, 0.88));
+        vec3 color = mix(water, reflection, clamp(fresnel * 0.55 * uReflectionStrength, 0.0, 0.42));
 
-        // Sun glitter on the 6-octave Gerstner surface.
+        // Subdued amber glint on the 6-octave Gerstner surface.
         vec3 H = normalize(normalize(uSunDir) + V);
-        float glint = pow(max(dot(N, H), 0.0), 180.0) * 2.2;
+        float glint = pow(max(dot(N, H), 0.0), 220.0) * 0.24;
         color += uSunColor * glint;
 
-        // Animated coastal shoreline foam + wave crest froth.
+        // Animated coastal shoreline foam + wave crest froth (dim moonlit slate).
         float shore = 1.0 - smoothstep(0.0, 5.5, depth);
         float foamNoise = kbsFbm(vWorldPos.xz * 0.42 + uWindDir * uTime * (0.25 + uWindStrength * 0.5));
         float foam = smoothstep(0.42, 0.78, shore * 0.65 + foamNoise * 0.55 + vCrest * 0.22);
         foam *= (1.0 - smoothstep(14.0, 26.0, depth));
-        color = mix(color, vec3(0.72, 0.86, 0.90), clamp(foam * 0.72, 0.0, 0.8));
+        color = mix(color, vec3(0.22, 0.30, 0.38), clamp(foam * 0.34, 0.0, 0.38));
 
         color = kbsApplyEcho(color, vWorldPos, N, V, 0.04 + foam * 0.2);
         color = kbsApplyFog(color, vWorldPos, cameraPosition, uFogColor, uFogDensity);

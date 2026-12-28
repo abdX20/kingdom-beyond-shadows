@@ -300,6 +300,12 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const edge = Math.max(Math.abs(x), Math.abs(z));
     h = lerp(h, -46, smoothstep(1900, 2150, edge));
 
+    // Keep Elora's mossy highlands (including Ash Village) clearly above the
+    // global ocean plane; the Eastern deep cavern stays the sole intentional cut.
+    const caveCut = islandMask(x, z, -610, -150, 125, 125);
+    const eloraLand = smoothstep(0.25, 0.70, w[0]) * (1 - caveCut);
+    h = lerp(h, Math.max(h, WORLD.seaLevel + 7.0 + fine * 0.5), eloraLand);
+
     // Flatten landmark pads for clean architecture placement.
     for (let i = 0; i < TERRAIN_PADS.length; i++) {
       const pad = TERRAIN_PADS[i];
@@ -376,9 +382,12 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const norm = geo.attributes.normal;
     const biomes = new Float32Array(pos.count * 4);
     for (let i = 0; i < pos.count; i++) {
+      // rotateX(-PI/2) maps local +y to world -z, leaving X/Z as local offsets.
+      // Bake world X/Z into the vertices once; the chunk mesh stays at origin so
+      // terrain, foliage instances, landmarks and the player share heightAt(wx, wz).
       const wx = center.x + pos.getX(i);
       const wz = center.z + pos.getZ(i);
-      pos.setY(i, heightAt(wx, wz));
+      pos.setXYZ(i, wx, heightAt(wx, wz), wz);
       const n = normalAt(wx, wz);
       norm.setXYZ(i, n.x, n.y, n.z);
       const b = biomeWeightsAt(wx, wz);
@@ -403,6 +412,8 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       group.add(chunk.mesh);
     }
     chunk.mesh.geometry = buildChunkGeometry(chunk.cx, chunk.cz, LOD_SEGMENTS[lod]);
+    // Vertices are already in world coordinates; never add the chunk center twice.
+    chunk.mesh.position.set(0, 0, 0);
     chunk.lod = lod;
   }
 
@@ -534,9 +545,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     palm: createCanopyMaterial(shared, 0x4c6a3a)
   };
   const trunkMaterials = {
-    oak: new THREE.MeshStandardMaterial({ map: textures.textures.elora_timber.map, roughness: 0.9 }),
-    pine: new THREE.MeshStandardMaterial({ map: textures.textures.varion_basalt.map, roughness: 0.8 }),
-    palm: new THREE.MeshStandardMaterial({ map: textures.textures.elora_timber.map, roughness: 0.85 })
+    oak: new THREE.MeshStandardMaterial({ map: textures.textures.elora_timber.albedo, roughness: 0.9 }),
+    pine: new THREE.MeshStandardMaterial({ map: textures.textures.varion_basalt.albedo, roughness: 0.8 }),
+    palm: new THREE.MeshStandardMaterial({ map: textures.textures.elora_timber.albedo, roughness: 0.85 })
   };
 
   let grassDensity = preset.grassDensity;
