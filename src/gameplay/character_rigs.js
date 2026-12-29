@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { clamp, lerp } from '../core/math_noise.js';
+import { attachCharacterModel, disposeCharacterModel, updateCharacterModel } from '../core/model_loader.js';
 
 // Shared geometry cache keeps GPU buffers lean across all humanoid instances.
 const GEO_CACHE = Object.create(null);
@@ -36,6 +37,7 @@ function geoCyl(rt, rb, h, seg = 8) {
 
 export function disposeRig(rig) {
   if (!rig || !rig.root) return;
+  disposeCharacterModel(rig);
   if (rig.root.parent) rig.root.parent.remove(rig.root);
   if (rig.ownedMaterials) {
     for (let i = 0; i < rig.ownedMaterials.length; i++) rig.ownedMaterials[i].dispose();
@@ -400,6 +402,7 @@ export function createCharacterRig(type, textures = { materials: {} }) {
       mat.needsUpdate = true;
     }
   }
+  attachCharacterModel(rig, type);
   return rig;
 }
 
@@ -433,6 +436,7 @@ function animateCloak(rig, dt, speed, time) {
 //       parry|dodge|hit|interact|telegraph|stagger
 export function animateRig(rig, dt, state) {
   if (!rig || !rig.root) return;
+  if (rig.externalModel) { updateCharacterModel(rig, dt, state); return; }
   const time = state.time || 0;
   const speed = state.moveSpeed || 0;
   const pose = state.pose || 'idle';
