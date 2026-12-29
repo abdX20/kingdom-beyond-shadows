@@ -53,34 +53,34 @@ export function createWayfindingSystem({ scene, hudRoot, terrain, quests, archit
 
   const pillarMat = new THREE.MeshBasicMaterial({
     color: 0xf2d79f, transparent: true, opacity: 0.2,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    side: THREE.DoubleSide, toneMapped: false, fog: false
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+    side: THREE.DoubleSide, toneMapped: true, fog: false
   });
   const coreMat = new THREE.MeshBasicMaterial({
     color: 0xffe6ae, transparent: true, opacity: 0.55,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    side: THREE.DoubleSide, toneMapped: false, fog: false
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+    side: THREE.DoubleSide, toneMapped: true, fog: false
   });
   const haloMat = new THREE.MeshBasicMaterial({
     color: 0xf2d79f, transparent: true, opacity: 0.55,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    side: THREE.DoubleSide, toneMapped: false, fog: false
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+    side: THREE.DoubleSide, toneMapped: true, fog: false
   });
   const diamondMat = new THREE.MeshBasicMaterial({
     color: 0xffe0a0, transparent: true, opacity: 0.95,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    toneMapped: false, fog: false
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+    toneMapped: true, fog: false
   });
 
   const pillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.55, 1.35, BEACON_HEIGHT, 12, 1, true), pillarMat
+    new THREE.CylinderGeometry(0.14, 0.28, BEACON_HEIGHT, 12, 1, true), pillarMat
   );
   pillar.position.y = BEACON_HEIGHT * 0.5;
   pillar.renderOrder = 900;
   beacon.add(pillar);
 
   const core = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.12, 0.26, BEACON_HEIGHT, 8, 1, true), coreMat
+    new THREE.CylinderGeometry(0.04, 0.08, BEACON_HEIGHT, 8, 1, true), coreMat
   );
   core.position.y = BEACON_HEIGHT * 0.5;
   core.renderOrder = 901;
@@ -90,7 +90,7 @@ export function createWayfindingSystem({ scene, hudRoot, terrain, quests, archit
   groundHalo.rotation.x = -Math.PI * 0.5;
   groundHalo.position.y = 0.25;
   groundHalo.renderOrder = 902;
-  beacon.add(groundHalo);
+  groundHalo.visible = false; beacon.add(groundHalo);
 
   const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), diamondMat);
   diamond.position.y = 9;
@@ -110,8 +110,8 @@ export function createWayfindingSystem({ scene, hudRoot, terrain, quests, archit
   const trailGeo = new THREE.OctahedronGeometry(0.34, 0);
   const trailMat = new THREE.MeshBasicMaterial({
     color: 0x7fe6ff, transparent: true, opacity: 0.62,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
-    toneMapped: false, fog: false
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true,
+    toneMapped: true, fog: false
   });
   const trail = [];
   for (let i = 0; i < TRAIL_COUNT; i++) {
@@ -306,10 +306,12 @@ export function createWayfindingSystem({ scene, hudRoot, terrain, quests, archit
     // Beacon shimmer & ping boost; all material numbers, no object allocations.
     const boost = pingBoost > 0 ? 1 + pingBoost / PING_DURATION : 1;
     const pulse = 0.5 + 0.5 * Math.sin(time * 2.4);
-    pillarMat.opacity = (0.15 + pulse * 0.09) * boost;
-    coreMat.opacity = (0.44 + pulse * 0.18) * boost;
-    haloMat.opacity = (0.36 + pulse * 0.2) * boost;
-    diamondMat.opacity = 0.78 + pulse * 0.2;
+    const nearFade = Math.max(0, Math.min(1, (target.dist - 12) / 18));
+    beacon.visible = nearFade > 0.02;
+    pillarMat.opacity = (0.07 + pulse * 0.04) * boost * nearFade;
+    coreMat.opacity = (0.15 + pulse * 0.07) * boost * nearFade;
+    haloMat.opacity = (0.20 + pulse * 0.10) * boost * nearFade;
+    diamondMat.opacity = (0.65 + pulse * 0.18) * nearFade;
     diamond.position.y = 9 + Math.sin(time * 2.1) * 1.1;
     diamond.rotation.y = time * 1.15;
     diamond.rotation.x = Math.sin(time * 0.7) * 0.25;

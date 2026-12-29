@@ -41,7 +41,7 @@ export function createWorldUniforms() {
     uSunColor: { value: new THREE.Color(0xe0b276) },
     uAmbientColor: { value: new THREE.Color(0x3d5680) },
     uFogColor: { value: new THREE.Color(0x1e2c40) },
-    uFogDensity: { value: 0.00135 },
+    uFogDensity: { value: 0.0 },
     uSkyPhase: { value: 0.32 },
     uHeartPos: { value: HEART_OF_LIGHT_POS.clone() },
     uHeartDir: { value: new THREE.Vector3(0, 0.3, -0.95).normalize() },
@@ -102,7 +102,7 @@ vec3 kbsApplyFog(vec3 color, vec3 worldPos, vec3 camPos, vec3 fogColor, float de
   // Valleys hold more twilight mist; high ridges and the Heart Spire stay clear.
   float heightFactor = exp(-max((worldPos.y + camPos.y) * 0.5 - 20.0, 0.0) * 0.0022);
   float f = 1.0 - exp(-density * density * d * d * (0.65 + 0.35 * heightFactor));
-  return mix(color, fogColor, clamp(f, 0.0, 1.0));
+  return color;
 }
 `;
 

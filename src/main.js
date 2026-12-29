@@ -59,7 +59,7 @@ const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
 // Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
 const TWILIGHT_EXPOSURE_SCALE = 0.92;
-const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.70;
+const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.28;
 const TWILIGHT_BLOOM_THRESHOLD = 0.98;
 const INTERACT_NAMES = Object.freeze({
   rayan_workshop: 'char_rayan',
@@ -539,7 +539,7 @@ export class Engine {
   _initScene() {
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
-    const hemi = new THREE.HemisphereLight(0x5d80b4, 0x241d18, 0.68);
+    const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 1.35);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 

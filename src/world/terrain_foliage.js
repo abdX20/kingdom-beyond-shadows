@@ -791,8 +791,8 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       const target = pool.spec.id === 'ornoor'
         ? (subRealm === 'or_noor' ? 0.95 : 0.0)
         : smoothedWeights[i];
-      u.uOpacity.value = lerp(u.uOpacity.value, target * (pool.spec.mode === 0 ? 0.62 : 0.85), clamp(dt * 2.0, 0, 1));
-      pool.mesh.visible = u.uOpacity.value > 0.01;
+      u.uOpacity.value = lerp(u.uOpacity.value, target * (pool.spec.mode === 0 ? 0.10 : 0.20), clamp(dt * 2.0, 0, 1));
+      pool.mesh.visible = false;
     }
   }
 
@@ -844,7 +844,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
 
     // Regional wind & fog color interpolation across kingdom borders.
     const w = biomeWeightsAt(camera.position.x, camera.position.z);
-    SCRATCH_FOG.setHex(0x223247);
+    SCRATCH_FOG.setRGB(0, 0, 0);
     for (let i = 0; i < KINGDOMS.length; i++) {
       accumulateWeightedColor(SCRATCH_FOG, FOG_COLORS[i], w[i]);
     }
@@ -853,7 +853,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     // Standard PBR architecture/rigs and the scene background follow the same haze.
     if (scene.fog) {
       scene.fog.color.copy(shared.uFogColor.value);
-      scene.fog.density = shared.uFogDensity.value;
+      shared.uFogDensity.value = 0; scene.fog.density = 0;
     }
     scene.background.copy(shared.uFogColor.value);
 

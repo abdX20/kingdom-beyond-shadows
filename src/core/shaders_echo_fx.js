@@ -196,7 +196,7 @@ export function createEchoBridgeMaterial(shared, options = {}) {
         col *= 0.55 + fres * 1.9 + sparks * 2.5;
         float alpha = uAlpha * uSolidify * (0.32 + fres * 0.72 + scan * 0.18) * edge;
         alpha *= smoothstep(0.03, 0.18, dissolve + uSolidify * 0.5);
-        float fog = 1.0 - exp(-uFogDensity * uFogDensity * distance(vWorldPos, cameraPosition) * distance(vWorldPos, cameraPosition));
+        float fog = 0.0;
         col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
