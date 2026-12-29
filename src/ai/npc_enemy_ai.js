@@ -105,6 +105,7 @@ export function createCompanion({ type, textures, terrain, scene, offset = new T
   groundSnap(actor.position, terrain);
 
   function update(dt, playerPos, playerYaw, playerMoveSpeed) {
+    dt = clamp(dt || 0, 0, 0.05);
     actor.animTime += dt;
     actor.talkCooldown = Math.max(0, actor.talkCooldown - dt);
     // Rotate formation offset into world space around the player's heading.
@@ -165,6 +166,7 @@ export function createNpc({ id, nameKey, rigType, textures, terrain, scene, pos,
     moveSpeed: 0,
     interactRadius: radius + 1.2,
     update(dt, playerPos) {
+      dt = clamp(dt || 0, 0, 0.05);
       this.animTime += dt;
       if (dist2D(this.position, playerPos) < 4.5) faceTowards(rig, playerPos, dt, 2.5);
       animateRig(rig, dt, setAnimState(this.animTime, this.pose, 0));
@@ -239,7 +241,7 @@ export function createEnemy({ type = 'shadow_stalker', textures, terrain, scene,
       actor.alive = false;
       actor.dead = true;
       setState('dead', 2.0);
-      actor.pose = 'hit';
+      actor.pose = 'death';
       return;
     }
     if ((opts && opts.stagger) || actor.state === 'telegraph') {
@@ -259,6 +261,7 @@ export function createEnemy({ type = 'shadow_stalker', textures, terrain, scene,
   actor.update = update;
 
   function update(dt, player, combat) {
+    dt = clamp(dt || 0, 0, 0.05);
     actor.animTime += dt;
     actor.strikeCooldown = Math.max(0, actor.strikeCooldown - dt);
     actor.flashTimer = Math.max(0, actor.flashTimer - dt);
@@ -266,10 +269,11 @@ export function createEnemy({ type = 'shadow_stalker', textures, terrain, scene,
 
     if (actor.dead) {
       actor.stateTimer -= dt;
-      actor.pose = 'hit';
-      rig.root.position.y = groundSnap(actor.position, terrain) - clamp((2.0 - actor.stateTimer) * 0.25, 0, 0.8);
-      rig.root.rotation.x = lerp(rig.root.rotation.x, -Math.PI * 0.5, clamp(dt * 2, 0, 1));
-      animateRig(rig, dt, setAnimState(actor.animTime, 'hit', 0));
+      actor.pose = 'death';
+      // GLTF rigs play the bound Death clip in place: never tip rig.root or sink
+      // external meshes. Only hide once the one-shot death animation has finished.
+      rig.root.position.y = groundSnap(actor.position, terrain);
+      animateRig(rig, dt, setAnimState(actor.animTime, 'death', 0));
       if (actor.stateTimer <= 0) rig.root.visible = false;
       return;
     }
@@ -379,13 +383,13 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   const rayanNpc = createNpc({
     id: 'rayan_workshop', nameKey: 'char_rayan', rigType: 'rayan',
     textures, terrain, scene,
-    pos: new THREE.Vector3(-1263.8, 0, -299.8), yaw: -0.6, radius: 1.8
+    pos: new THREE.Vector3(-1263.8, 0, -297.9), yaw: -0.6, radius: 1.8
   });
   npcs.push(rayanNpc);
   npcs.push(createNpc({
     id: 'abu_salim', nameKey: 'char_abu_salim', rigType: 'abu_salim',
     textures, terrain, scene,
-    pos: new THREE.Vector3(-1148, 0, -256.4), yaw: -0.2, radius: 2.0
+    pos: new THREE.Vector3(-1148, 0, -254.6), yaw: -0.2, radius: 2.0
   }));
   npcs.push(createNpc({
     id: 'sage_idris', nameKey: 'char_idris', rigType: 'abu_salim',
@@ -429,7 +433,9 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   // Enemies & boss at Act 1/3 landmarks.
   const stalkerSpawns = [
     { x: -700, z: -180 }, { x: -560, z: -130 }, { x: -940, z: -110 },
-    { x: -1160, z: 100 }, { x: -180, z: -1240 }, { x: 610, z: -1250 }
+    { x: -1160, z: 100 }, { x: -180, z: -1240 }, { x: 610, z: -1250 },
+    // Two eastern Ash Village scouts, clear of cottages and fixed NPC spots.
+    { x: -1105, z: -315 }, { x: -1055, z: -285 }
   ];
   for (let i = 0; i < stalkerSpawns.length; i++) {
     const s = stalkerSpawns[i];
@@ -474,6 +480,7 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
 
   function update(dt, player, input) {
     void input;
+    dt = clamp(dt || 0, 0, 0.05);
     promptTimer -= dt;
     const playerYaw = player.yaw;
     const playerSpeed = player.moveSpeed || 0;

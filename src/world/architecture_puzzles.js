@@ -5,6 +5,7 @@
 // ============================================================================
 
 import * as THREE from 'three';
+import { attachStaticModel } from '../core/model_loader.js';
 import { COMBAT, PALETTE, WORLD } from '../core/config.js';
 import { PRNG, clamp } from '../core/math_noise.js';
 import { t } from '../data/locale_ar.js';
@@ -98,6 +99,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       minX, minY, minZ, maxX, maxY, maxZ,
       kind: meta.kind || 'solid',
       id: meta.id || null,
+      walkable: meta.walkable === true,
       active: true
     };
     colliders.push(collider);
@@ -203,7 +205,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       const ex = halfW * c + halfD * s;
       const ez = halfW * s + halfD * c;
       registerCollider(x - ex, y - h * 0.5, z - ez, x + ex, y + h * 0.5, z + ez,
-        { kind: options.kind || 'building', id: options.id || null });
+        { kind: options.kind || 'building', id: options.id || null, walkable: options.walkable === true });
     }
     return mesh;
   }
@@ -233,15 +235,113 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     return mesh;
   }
 
-  function gableRoof(x, baseY, z, w, h, d, mat) {
+  function buildGablePrismGeo(halfW, sideH, peakH, halfD, tileMeters = 3.2) {
+    const pos = [];
+    const nor = [];
+    const uv = [];
+    const s = 1 / tileMeters;
+    function tri(ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz, u0, v0, u1, v1, u2, v2) {
+      pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      nor.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      uv.push(u0, v0, u1, v1, u2, v2);
+    }
+    // Front (+Z)
+    tri(-halfW, 0, halfD,  halfW, 0, halfD,  halfW, sideH, halfD,  0, 0, 1,
+      -halfW * s, 0,  halfW * s, 0,  halfW * s, sideH * s);
+    tri(-halfW, 0, halfD,  halfW, sideH, halfD,  -halfW, sideH, halfD,  0, 0, 1,
+      -halfW * s, 0,  halfW * s, sideH * s,  -halfW * s, sideH * s);
+    tri(-halfW, sideH, halfD,  halfW, sideH, halfD,  0, peakH, halfD,  0, 0, 1,
+      -halfW * s, sideH * s,  halfW * s, sideH * s,  0, peakH * s);
+    // Back (-Z)
+    tri(halfW, 0, -halfD,  -halfW, 0, -halfD,  -halfW, sideH, -halfD,  0, 0, -1,
+      halfW * s, 0,  -halfW * s, 0,  -halfW * s, sideH * s);
+    tri(halfW, 0, -halfD,  -halfW, sideH, -halfD,  halfW, sideH, -halfD,  0, 0, -1,
+      halfW * s, 0,  -halfW * s, sideH * s,  halfW * s, sideH * s);
+    tri(halfW, sideH, -halfD,  -halfW, sideH, -halfD,  0, peakH, -halfD,  0, 0, -1,
+      halfW * s, sideH * s,  -halfW * s, sideH * s,  0, peakH * s);
+    // Right (+X)
+    tri(halfW, 0, halfD,  halfW, 0, -halfD,  halfW, sideH, -halfD,  1, 0, 0,
+      halfD * s, 0,  -halfD * s, 0,  -halfD * s, sideH * s);
+    tri(halfW, 0, halfD,  halfW, sideH, -halfD,  halfW, sideH, halfD,  1, 0, 0,
+      halfD * s, 0,  -halfD * s, sideH * s,  halfD * s, sideH * s);
+    // Left (-X)
+    tri(-halfW, 0, -halfD,  -halfW, 0, halfD,  -halfW, sideH, halfD,  -1, 0, 0,
+      -halfD * s, 0,  halfD * s, 0,  halfD * s, sideH * s);
+    tri(-halfW, 0, -halfD,  -halfW, sideH, halfD,  -halfW, sideH, -halfD,  -1, 0, 0,
+      -halfD * s, 0,  halfD * s, sideH * s,  -halfD * s, sideH * s);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return geo;
+  }
+
+  function gableRoof(x, baseY, z, w, h, d, mat, opts = {}) {
+    const parent = opts.parent || null;
+    const addPart = (px, py, pz, pw, ph, pd, pmat, popts = {}) => {
+      if (parent) return localBox(parent, px, py, pz, pw, ph, pd, pmat, popts);
+      return box(px, py, pz, pw, ph, pd, pmat, Object.assign({ collide: false }, popts));
+    };
+
     const slope = Math.hypot(w * 0.5, h);
     const angle = Math.atan2(h, w * 0.5);
-    box(x - w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: angle, collide: false, roofUV: true, tileMeters: 2.6 });
-    box(x + w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: -angle, collide: false, roofUV: true, tileMeters: 2.6 });
-    // Ridge cap beam & eave fascia boards give every gable a crisp timber silhouette.
-    box(x, baseY + h + 0.10, z, 0.44, 0.26, d + 0.36, arch.woodDark, { collide: false, tileMeters: 2.2 });
-    box(x - w * 0.5, baseY + 0.02, z, 0.18, 0.28, d + 0.22, arch.woodTrim, { collide: false });
-    box(x + w * 0.5, baseY + 0.02, z, 0.18, 0.28, d + 0.22, arch.woodTrim, { collide: false });
+    addPart(x - w * 0.25, baseY + h * 0.5, z, slope, 0.34, d, mat, { rotZ: angle, roofUV: true, tileMeters: 2.6 });
+    addPart(x + w * 0.25, baseY + h * 0.5, z, slope, 0.34, d, mat, { rotZ: -angle, roofUV: true, tileMeters: 2.6 });
+
+    // Ridge cap beam & overhanging eave fascia boards.
+    addPart(x, baseY + h + 0.11, z, 0.46, 0.28, d + 0.44, arch.woodDark, { tileMeters: 2.2 });
+    addPart(x - w * 0.5, baseY + 0.02, z, 0.20, 0.28, d + 0.24, arch.woodTrim);
+    addPart(x + w * 0.5, baseY + 0.02, z, 0.20, 0.28, d + 0.24, arch.woodTrim);
+
+    // Front & back angled bargeboards.
+    const bargeZ = d * 0.5 + 0.05;
+    for (let side = -1; side <= 1; side += 2) {
+      addPart(x - w * 0.25, baseY + h * 0.5 - 0.02, z + side * bargeZ, slope + 0.20, 0.28, 0.14, arch.woodDark, { rotZ: angle });
+      addPart(x + w * 0.25, baseY + h * 0.5 - 0.02, z + side * bargeZ, slope + 0.20, 0.28, 0.14, arch.woodDark, { rotZ: -angle });
+    }
+
+    // Solid enclosed gable prism (seals the hollow triangle under every gable roof).
+    const halfW = opts.wallW ? opts.wallW * 0.5 : Math.min(w * 0.43, w * 0.5 - 0.55);
+    const halfD = opts.wallD ? opts.wallD * 0.5 : Math.max(1.2, d * 0.5 - 0.62);
+    const peakH = Math.max(0.4, h - 0.10);
+    const sideH = Math.max(0.06, h * (1 - halfW / (w * 0.5)) - 0.10);
+    const gableGeo = buildGablePrismGeo(halfW, sideH, peakH, halfD, 3.0);
+    const gableMesh = new THREE.Mesh(gableGeo, opts.wallMat || arch.planks);
+    gableMesh.position.set(x, baseY - 0.02, z);
+    gableMesh.castShadow = true;
+    gableMesh.receiveShadow = true;
+    (parent || group).add(gableMesh);
+
+    // Half-timber gable framing & warm attic window.
+    for (let side = -1; side <= 1; side += 2) {
+      const fz = z + side * (halfD + 0.05);
+      addPart(x, baseY + sideH + 0.02, fz, halfW * 2 + 0.10, 0.22, 0.12, arch.woodDark);
+      const kingH = Math.max(0.4, peakH - sideH - 0.14);
+      addPart(x, baseY + sideH + kingH * 0.5, fz, 0.20, kingH, 0.12, arch.woodDark);
+      if (kingH > 1.35) {
+        const collarY = baseY + sideH + kingH * 0.46;
+        const collarW = halfW * 2 * (1 - ((collarY - baseY) / h)) * 0.92;
+        if (collarW > 1.2) {
+          addPart(x, collarY, fz, collarW, 0.16, 0.12, arch.woodDark);
+        }
+        if (side === 1) {
+          const ventY = baseY + sideH + kingH * 0.42;
+          addPart(x, ventY, fz + 0.04, 0.78, 0.78, 0.12, arch.woodDark);
+          addPart(x, ventY, fz + 0.07, 0.52, 0.52, 0.08, glowGold, { castShadow: false });
+          addPart(x, ventY, fz + 0.10, 0.56, 0.07, 0.06, arch.woodDark, { castShadow: false });
+          addPart(x, ventY, fz + 0.10, 0.07, 0.56, 0.06, arch.woodDark, { castShadow: false });
+        }
+      }
+    }
+
+    // Exposed rafter tails tucked under the eaves.
+    const rafterCount = Math.max(3, Math.min(7, Math.floor(d / 1.9)));
+    for (let i = 0; i < rafterCount; i++) {
+      const rz = z - (d * 0.42) + (i / Math.max(1, rafterCount - 1)) * (d * 0.84);
+      addPart(x - w * 0.5 + 0.24, baseY + 0.08, rz, 0.55, 0.14, 0.14, arch.woodDark, { rotZ: angle });
+      addPart(x + w * 0.5 - 0.24, baseY + 0.08, rz, 0.55, 0.14, 0.14, arch.woodDark, { rotZ: -angle });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -405,9 +505,9 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
     for (const sx of [-1, 1]) {
       box(x + sx * (w * 0.5 + 0.03), yBase + 0.08, z, 0.16, 0.16, d + 0.26, arch.woodTrim,
-        { rotY: Math.PI * 0.5, collide: false });
+        { collide: false });
       box(x + sx * (w * 0.5 + 0.03), yBase + h - 0.11, z, 0.18, 0.22, d + 0.3, mat,
-        { rotY: Math.PI * 0.5, collide: false, tileMeters: 2.4 });
+        { collide: false, tileMeters: 2.4 });
     }
     if (midY > 0) {
       for (const sz of [-1, 1]) {
@@ -416,7 +516,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       }
       for (const sx of [-1, 1]) {
         box(x + sx * (w * 0.5 + 0.03), yBase + midY, z, 0.16, 0.16, d + 0.26, mat,
-          { rotY: Math.PI * 0.5, collide: false, tileMeters: 2.4 });
+          { collide: false, tileMeters: 2.4 });
       }
     }
   }
@@ -586,6 +686,120 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   // -------------------------------------------------------------------------
   // 1. ELORA — Ash Village, Eastern Forest, Five-Eyed Portal, Clocktower, Library
   // -------------------------------------------------------------------------
+  const sharedSmokeGeo = new THREE.IcosahedronGeometry(0.32, 1);
+
+  function addChimneySmoke(x, y, z, colorHex = 0xcfd6e2, speed = 0.28, rise = 3.4) {
+    const puffs = [];
+    for (let i = 0; i < 4; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex, roughness: 1.0, metalness: 0.0,
+        transparent: true, opacity: 0.22, depthWrite: false
+      });
+      const m = new THREE.Mesh(sharedSmokeGeo, mat);
+      m.position.set(x, y, z);
+      m.castShadow = false;
+      m.receiveShadow = false;
+      group.add(m);
+      puffs.push({ mesh: m, mat, phase: i * 0.25 });
+    }
+    animated.push((time) => {
+      for (let i = 0; i < puffs.length; i++) {
+        const p = puffs[i];
+        const t = (time * speed + p.phase) % 1;
+        p.mesh.position.set(
+          x + Math.sin(time * 0.9 + i * 1.7) * 0.35 + t * 0.75,
+          y + t * rise,
+          z + Math.cos(time * 0.7 + i * 1.3) * 0.25 + t * 0.35
+        );
+        p.mesh.scale.setScalar(0.45 + t * 1.35);
+        p.mat.opacity = Math.sin(t * Math.PI) * 0.25;
+      }
+    });
+  }
+
+  function addPorchAwning(x, yBase, zFront, width, roofY, depth = 1.45, mat = arch.thatch) {
+    const hw = width * 0.5;
+    box(x - hw, yBase + (roofY - yBase) * 0.5, zFront + depth - 0.12, 0.22, roofY - yBase, 0.22, arch.woodDark, { collide: false });
+    box(x + hw, yBase + (roofY - yBase) * 0.5, zFront + depth - 0.12, 0.22, roofY - yBase, 0.22, arch.woodDark, { collide: false });
+    box(x, roofY - 0.08, zFront + depth - 0.12, width + 0.35, 0.18, 0.20, arch.woodDark, { collide: false });
+    box(x, roofY + 0.20, zFront + depth * 0.5, width + 0.65, 0.22, depth + 0.45, mat, { rotX: 0.26, collide: false, roofUV: true, tileMeters: 2.2 });
+  }
+
+  function addWindowPlanter(x, y, z, rotY = 0, w = 1.35) {
+    const p = new THREE.Group();
+    p.position.set(x, y, z);
+    p.rotation.y = rotY;
+    localBox(p, 0, 0, 0.18, w, 0.28, 0.32, arch.woodDark);
+    localBox(p, 0, 0.15, 0.18, w - 0.14, 0.10, 0.22, arch.stone);
+    for (let i = -1; i <= 1; i++) {
+      const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.16, 0), i === 0 ? glowGold : materials.elora_timber);
+      bush.position.set(i * (w * 0.28), 0.24, 0.18);
+      bush.scale.set(1.2, 0.85, 0.9);
+      p.add(bush);
+    }
+    group.add(p);
+  }
+
+  function addFirewoodStack(x, y, z, rotY = 0) {
+    const stack = new THREE.Group();
+    stack.position.set(x, y, z);
+    stack.rotation.y = rotY;
+    localBox(stack, -0.78, 0.45, 0, 0.10, 0.90, 0.55, arch.woodDark);
+    localBox(stack,  0.78, 0.45, 0, 0.10, 0.90, 0.55, arch.woodDark);
+    localBox(stack, 0, 0.94, 0, 1.75, 0.08, 0.68, arch.woodTrim, { rotX: 0.12 });
+    const logGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.52, 6);
+    logGeo.rotateX(Math.PI * 0.5);
+    for (let row = 0; row < 4; row++) {
+      const count = 6 - (row % 2);
+      for (let i = 0; i < count; i++) {
+        const log = new THREE.Mesh(logGeo, arch.woodDark);
+        log.position.set((i - (count - 1) * 0.5) * 0.21, 0.12 + row * 0.16, 0);
+        log.castShadow = true;
+        log.receiveShadow = true;
+        stack.add(log);
+      }
+    }
+    group.add(stack);
+  }
+
+  function addVillagerCottage(x, z, rotY = 0, w = 8.4, h = 3.4, d = 6.8) {
+    const g = terrain.heightAt(x, z);
+    const rotRight = Math.abs(Math.sin(rotY)) > 0.7;
+    const colW = rotRight ? d : w;
+    const colD = rotRight ? w : d;
+    registerCollider(x - colW * 0.52, g - 1, z - colD * 0.52, x + colW * 0.52, g + h + 3.2, z + colD * 0.52, { kind: 'cottage' });
+
+    const wrapper = new THREE.Group();
+    wrapper.position.set(x, g, z);
+    wrapper.rotation.y = rotY;
+    group.add(wrapper);
+
+    const visual = new THREE.Group();
+    wrapper.add(visual);
+
+    localBox(visual, 0, 0.4, 0, w + 0.5, 0.8, d + 0.5, arch.stone);
+    localBox(visual, 0, 0.8 + h * 0.5, 0, w, h, d, arch.planks);
+    gableRoof(0, 0.8 + h - 0.05, 0, w + 1.4, 2.7, d + 1.2, arch.thatch, { parent: visual, wallW: w, wallD: d });
+    localBox(visual, -w * 0.30, 0.8 + h + 1.1, -d * 0.22, 0.95, 2.8, 0.95, arch.stone);
+    localBox(visual, -w * 0.30, 0.8 + h + 2.55, -d * 0.22, 1.22, 0.22, 1.22, arch.stone);
+    localBox(visual, 1.6, 0.8 + 1.15, d * 0.5 + 0.04, 1.45, 2.3, 0.14, arch.woodDark);
+    localBox(visual, -1.9, 0.8 + 1.75, d * 0.5 + 0.04, 1.25, 1.05, 0.12, arch.woodDark);
+    localBox(visual, -1.9, 0.8 + 1.75, d * 0.5 + 0.07, 0.98, 0.80, 0.08, glowGold, { castShadow: false });
+    localBox(visual, -1.9, 0.8 + 1.75, d * 0.5 + 0.10, 1.02, 0.07, 0.06, arch.woodDark, { castShadow: false });
+    localBox(visual, -1.9, 0.8 + 1.75, d * 0.5 + 0.10, 0.07, 0.84, 0.06, arch.woodDark, { castShadow: false });
+    localBox(visual, w * 0.5 + 0.04, 0.8 + 1.75, 0, 0.12, 1.05, 1.25, arch.woodDark);
+    localBox(visual, w * 0.5 + 0.07, 0.8 + 1.75, 0, 0.08, 0.80, 0.98, glowGold, { castShadow: false });
+    for (let sx = -1; sx <= 1; sx += 2) {
+      for (let sz = -1; sz <= 1; sz += 2) {
+        localBox(visual, sx * (w * 0.5 + 0.02), 0.8 + h * 0.5, sz * (d * 0.5 + 0.02), 0.24, h, 0.24, arch.woodDark);
+      }
+    }
+
+    attachStaticModel(wrapper, 'house', h + 3.4, 0, () => {
+      visual.visible = false;
+    });
+  }
+
   function buildAshVillage() {
     const cx = -1220, cz = -340, g = terrain.heightAt(cx, cz);
     addLandmark('ash_village', 'poi_ash_village', cx, g, cz, 'elora');
@@ -595,7 +809,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const nx = -1180, nz = -350, ng = terrain.heightAt(nx, nz);
     box(nx, ng + 0.45, nz, 10.5, 0.9, 8.5, arch.stone);
     box(nx, ng + 2.7, nz, 10, 3.7, 8, arch.planks);
-    gableRoof(nx, ng + 4.5, nz, 11.6, 3.3, 9.2, arch.thatch);
+    gableRoof(nx, ng + 4.5, nz, 11.6, 3.3, 9.2, arch.thatch, { wallW: 10, wallD: 8 });
+    addChimneySmoke(nx - 3.2, ng + 7.8, nz - 2.2, 0xd8dfe8, 0.26, 3.6);
+    addPorchAwning(nx + 2.6, ng + 0.9, nz + 4.02, 2.3, ng + 3.65, 1.35, arch.thatch);
+    addWindowPlanter(nx - 3.2, ng + 1.72, nz + 4.02, 0, 1.45);
+    addFirewoodStack(nx + 5.38, ng, nz + 1.85, Math.PI * 0.5);
     box(nx - 3.2, ng + 5.8, nz - 2.2, 1.1, 3.4, 1.1, arch.stone, { collide: false });
     box(nx - 3.2, ng + 7.56, nz - 2.2, 1.42, 0.24, 1.42, arch.stone, { collide: false });
     addTimberFraming(nx, ng + 0.85, nz, 10, 3.7, 8);
@@ -611,7 +829,10 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const rx = -1265, rz = -305, rg = terrain.heightAt(rx, rz);
     box(rx, rg + 0.4, rz, 11.5, 0.8, 9.5, arch.stone);
     box(rx, rg + 2.9, rz, 11, 4.2, 9, arch.planks);
-    gableRoof(rx, rg + 5.0, rz, 12.2, 2.8, 10, arch.thatch);
+    gableRoof(rx, rg + 5.0, rz, 12.2, 2.8, 10, arch.thatch, { wallW: 11, wallD: 9 });
+    addChimneySmoke(rx - 4.5, rg + 7.9, rz - 3.2, 0xcbe8f5, 0.36, 3.2);
+    addPorchAwning(rx + 1.0, rg + 0.8, rz + 4.52, 2.2, rg + 3.55, 1.30, arch.thatch);
+    addWindowPlanter(rx - 2.9, rg + 1.75, rz + 4.52, 0, 1.35);
     cylinder(rx - 4.5, rg + 4.6, rz - 3.2, 0.35, 0.35, 6.4, materials.lantern_brass);
     const pipe = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.18, 8, 20, Math.PI), materials.lantern_brass);
     pipe.position.set(rx - 3.2, rg + 4.4, rz - 3.2);
@@ -638,7 +859,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const tx = -1148, tz = -262, tg = terrain.heightAt(tx, tz);
     box(tx, tg + 0.5, tz, 14, 1.0, 10, arch.stone);
     box(tx, tg + 3.3, tz, 13.5, 4.6, 9.5, arch.planks);
-    gableRoof(tx, tg + 5.6, tz, 15, 3.6, 10.8, arch.thatch);
+    gableRoof(tx, tg + 5.6, tz, 15, 3.6, 10.8, arch.thatch, { wallW: 13.5, wallD: 9.5 });
+    box(tx - 4.6, tg + 6.9, tz - 2.4, 1.25, 4.2, 1.25, arch.stone, { collide: false });
+    box(tx - 4.6, tg + 9.05, tz - 2.4, 1.56, 0.26, 1.56, arch.stone, { collide: false });
+    addChimneySmoke(tx - 4.6, tg + 9.25, tz - 2.4, 0xd9d4cc, 0.24, 4.2);
+    box(tx, tg + 5.55, tz + 5.25, 10.4, 0.24, 2.2, arch.thatch, { rotX: 0.24, collide: false, roofUV: true, tileMeters: 2.2 });
     box(tx - 4.5, tg + 2.7, tz + 5.2, 0.35, 5.4, 0.35, arch.woodDark, { collide: false });
     box(tx + 4.5, tg + 2.7, tz + 5.2, 0.35, 5.4, 0.35, arch.woodDark, { collide: false });
     box(tx, tg + 5.35, tz + 5.2, 9.6, 0.3, 0.32, arch.woodDark, { collide: false, tileMeters: 2.4 });
@@ -690,6 +915,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     ]);
     addSignpost(-1212, -330, { rotY: 0.35 });
     addSignpost(-1184, -334, { rotY: -0.6 });
+    addVillagerCottage(-1228, -388, 0, 8.6, 3.4, 7.0);
+    addVillagerCottage(-1238, -280, Math.PI * 0.5, 8.0, 3.2, 6.6);
   }
 
   function buildEasternForestAndCave() {
@@ -817,6 +1044,72 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         return puzzles[0].solve();
       }
       return { type: 'puzzle', id: 'five_eyed_resonance', rings: puzzleState.rings.slice() };
+    });
+
+    // Wide solid stone causeway bridge spanning the eastern cave rim:
+    // walkable flat deck + smooth ascending ramp with cyan brazier posts.
+    const deckZ = cz;
+    const deckY = 26.4;
+    const flatStart = -638, flatEnd = -580;
+    box((flatStart + flatEnd) * 0.5, deckY - 0.55, deckZ,
+      flatEnd - flatStart, 1.1, 8.2, materials.five_eyed_stone,
+      { kind: 'stone_bridge', walkable: true });
+
+    const rampStart = -580, rampEnd = -505, rampY0 = deckY, rampY1 = 32.8;
+    const rampLen = rampEnd - rampStart;
+    const rampRise = rampY1 - rampY0;
+    const rampAngle = Math.atan2(rampRise, rampLen);
+    const rampMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.hypot(rampLen, rampRise), 0.9, 8.2),
+      materials.five_eyed_stone
+    );
+    rampMesh.position.set((rampStart + rampEnd) * 0.5, (rampY0 + rampY1) * 0.5 - 0.45, deckZ);
+    rampMesh.rotation.z = rampAngle;
+    rampMesh.castShadow = true;
+    rampMesh.receiveShadow = true;
+    group.add(rampMesh);
+
+    // Invisible walkable ramp collider slabs (each rise < stepHeight) under the visual deck.
+    const rampSteps = 18;
+    const stepLen = rampLen / rampSteps;
+    for (let i = 0; i < rampSteps; i++) {
+      const sx = rampStart + (i + 0.5) * stepLen;
+      const stepTop = rampY0 + rampRise * ((i + 0.5) / rampSteps) + 0.06;
+      const slab = box(sx, stepTop - 0.45, deckZ, stepLen + 0.2, 0.9, 8.2,
+        materials.five_eyed_stone, { kind: 'stone_bridge_ramp', walkable: true });
+      slab.visible = false;
+    }
+
+    // Low parapet curbs keep the centering clear without blocking the deck.
+    for (let s = -1; s <= 1; s += 2) {
+      box((flatStart + flatEnd) * 0.5, deckY + 0.28, deckZ + s * 4.15,
+        flatEnd - flatStart, 0.56, 0.35, materials.five_eyed_stone, { kind: 'bridge_parapet' });
+    }
+
+    const bridgeFlames = [];
+    for (let i = 0; i <= 6; i++) {
+      const px = flatStart + 8 + i * 20;
+      const py = px <= flatEnd
+        ? deckY
+        : rampY0 + rampRise * clamp((px - rampStart) / rampLen, 0, 1);
+      for (let side = -1; side <= 1; side += 2) {
+        const pz = deckZ + side * 4.65;
+        cylinder(px, py + 1.3, pz, 0.42, 0.55, 2.6, materials.five_eyed_stone,
+          { collide: true, kind: 'brazier_post' });
+        cylinder(px, py + 2.75, pz, 0.68, 0.38, 0.45, materials.lantern_brass, { collide: false });
+        const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), glowCyan);
+        flame.position.set(px, py + 3.35, pz);
+        group.add(flame);
+        bridgeFlames.push({ mesh: flame, baseY: py + 3.35, phase: i * 0.9 + side });
+        if (side === 1 && i % 2 === 0) addPointLight(px, py + 3.4, pz, 0x7fe6ff, 10, 18);
+      }
+    }
+    animated.push((time) => {
+      for (let i = 0; i < bridgeFlames.length; i++) {
+        const f = bridgeFlames[i];
+        f.mesh.position.y = f.baseY + Math.sin(time * 3.2 + f.phase) * 0.12;
+        f.mesh.rotation.y = time * 1.4 + f.phase;
+      }
     });
 
     // Subterranean Outpost / Underground City beneath the Eastern Cave (-60m).

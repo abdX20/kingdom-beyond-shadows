@@ -25,6 +25,7 @@ const ANIM_STATE = {
 };
 const COLLIDER_SCRATCH = [];
 const SLOPE_MIN_COS = Math.cos((PHYSICS.maxSlopeDegrees * Math.PI) / 180);
+const SLOPE_SCRATCH = { gx: 0, gz: 0, cos: 1 };
 
 export function createPlayerController({ terrain, spatialHash3D, camera, scene }) {
   const player = {
@@ -161,13 +162,28 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     return true;
   }
 
-  function isWalkableSlope(x, z) {
-    const e = 0.8;
-    const hx = terrain.heightAt(x + e, z) - terrain.heightAt(x - e, z);
-    const hz = terrain.heightAt(x, z + e) - terrain.heightAt(x, z - e);
+  // Footprint-averaged gradient: smooths chunk seams, ridges and steep hillsides.
+  // Returns shared scratch data (zero allocations).
+  function sampleSlope(x, z) {
+    const e = 1.05;
+    const r = player.radius * 0.8;
+    let gx = terrain.heightAt(x + e, z) - terrain.heightAt(x - e, z);
+    let gz = terrain.heightAt(x, z + e) - terrain.heightAt(x, z - e);
+    gx += terrain.heightAt(x + e + r, z + r) - terrain.heightAt(x - e + r, z + r);
+    gz += terrain.heightAt(x + r, z + e + r) - terrain.heightAt(x + r, z - e + r);
+    gx += terrain.heightAt(x + e - r, z - r) - terrain.heightAt(x - e - r, z - r);
+    gz += terrain.heightAt(x - r, z + e - r) - terrain.heightAt(x - r, z - e - r);
+    gx /= 3;
+    gz /= 3;
     const run = 2 * e;
-    const cosSlope = run / Math.sqrt(hx * hx + hz * hz + run * run);
-    return cosSlope >= SLOPE_MIN_COS;
+    SLOPE_SCRATCH.gx = gx / run;
+    SLOPE_SCRATCH.gz = gz / run;
+    SLOPE_SCRATCH.cos = run / Math.sqrt(gx * gx + gz * gz + run * run);
+    return SLOPE_SCRATCH;
+  }
+
+  function isWalkableSlope(x, z) {
+    return sampleSlope(x, z).cos >= SLOPE_MIN_COS;
   }
 
   function resolveColliders(x, feetY, z, colliderScratch) {
@@ -326,6 +342,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   function consumeInteract() { player.interactCooldown = 0.25; player.pose = 'interact'; }
 
   function update(dt, input, colliderScratch) {
+    dt = clamp(dt || 0, 0, PHYSICS.maxDt);
     const scratchColliders = colliderScratch || COLLIDER_SCRATCH;
     player.animTime += dt;
     player.camYaw = player.yaw;
@@ -451,10 +468,16 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       }
     }
 
-    // Horizontal integration with slope limit, AABB sliding and smooth step-up
+    // Horizontal integration with generous slope limit, contour sliding & step-up.
     const nx = player.pos.x + player.vel.x * dt;
     const nz = player.pos.z + player.vel.z * dt;
-    const slopeOk = !player.onGround || isWalkableSlope(nx, nz);
+    const slope = sampleSlope(nx, nz);
+    const stepDx = nx - player.pos.x;
+    const stepDz = nz - player.pos.z;
+    const uphillDot = stepDx * slope.gx + stepDz * slope.gz;
+    // Downhill traversal is always permitted (gravity assists); only steep uphill is resisted.
+    const slopeOk = !player.onGround || player.inWater || uphillDot <= 0.0001 ||
+      slope.cos >= SLOPE_MIN_COS;
     if (slopeOk && canOccupy(nx, player.feetY, nz, scratchColliders)) {
       player.pos.x = nx;
       player.pos.z = nz;
@@ -471,6 +494,26 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       } else if (slopeOk && canOccupy(player.pos.x, player.feetY, nz, scratchColliders)) {
         player.pos.z = nz;
         player.vel.x = 0;
+      } else if (!slopeOk && (player.onGround || player.inWater)) {
+        // Smooth cliff slide: remove uphill velocity and add gentle downhill drift
+        // instead of abruptly stopping or snagging on hillside triangles.
+        const len = Math.hypot(slope.gx, slope.gz);
+        if (len > 1e-4) {
+          const ux = slope.gx / len;
+          const uz = slope.gz / len;
+          const into = player.vel.x * ux + player.vel.z * uz;
+          if (into > 0) {
+            player.vel.x -= ux * into;
+            player.vel.z -= uz * into;
+            player.vel.x *= 0.45;
+            player.vel.z *= 0.45;
+          }
+          player.vel.x -= ux * 2.4 * dt;
+          player.vel.z -= uz * 2.4 * dt;
+        } else {
+          player.vel.x = 0;
+          player.vel.z = 0;
+        }
       } else {
         player.vel.x = 0;
         player.vel.z = 0;
@@ -484,8 +527,26 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       player.vel.z *= 0.85;
     }
 
-    // Vertical / buoyancy
-    const ground = terrain.heightAt(player.pos.x, player.pos.z);
+    // Vertical / buoyancy — include walkable bridge/ramp collider tops as floor.
+    let ground = terrain.heightAt(player.pos.x, player.pos.z);
+    if (spatialHash3D) {
+      const rFloor = player.radius * 0.7;
+      const floorList = spatialHash3D.queryBox(
+        player.pos.x - rFloor, player.feetY - 1.8, player.pos.z - rFloor,
+        player.pos.x + rFloor, player.feetY + PHYSICS.stepHeight + 0.4, player.pos.z + rFloor,
+        scratchColliders
+      );
+      for (let i = 0; i < floorList.length; i++) {
+        const c = floorList[i];
+        if (!c || c.active === false || !c.walkable) continue;
+        if (c.maxY <= ground || c.maxY > player.feetY + PHYSICS.stepHeight + 0.35) continue;
+        const cx = clamp(player.pos.x, c.minX, c.maxX);
+        const cz = clamp(player.pos.z, c.minZ, c.maxZ);
+        const dx = player.pos.x - cx;
+        const dz = player.pos.z - cz;
+        if (dx * dx + dz * dz <= rFloor * rFloor) ground = c.maxY;
+      }
+    }
     const waterH = WORLD.seaLevel + terrain.gerstnerHeight(player.pos.x, player.pos.z, player.animTime);
     const inWaterNow = waterH > ground + 0.9 && player.feetY < waterH - 0.1;
     player.inWater = inWaterNow;
@@ -516,6 +577,15 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
         player.feetY = ground;
         player.vel.y = 0;
         player.onGround = true;
+        // Never stick on a steep landing: slide smoothly downhill off the face.
+        const landSlope = sampleSlope(player.pos.x, player.pos.z);
+        if (landSlope.cos < SLOPE_MIN_COS) {
+          const len = Math.hypot(landSlope.gx, landSlope.gz);
+          if (len > 1e-4) {
+            player.vel.x -= (landSlope.gx / len) * 3.2 * dt;
+            player.vel.z -= (landSlope.gz / len) * 3.2 * dt;
+          }
+        }
       } else {
         player.onGround = false;
       }
@@ -544,6 +614,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
 
   function updateAvatar(dt) {
     if (!player.avatar || !player.rig) return;
+    dt = clamp(dt || 0, 0, PHYSICS.maxDt);
     player.avatar.position.set(player.pos.x, player.feetY, player.pos.z);
     let faceYaw;
     if (player.lockOn && player.lockTarget) {
@@ -605,6 +676,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function updateCamera(dt, cameraRef, terrainRef) {
+    dt = clamp(dt || 0, 0, PHYSICS.maxDt);
     const terrainNow = terrainRef || terrain;
     const targetDist = player.lockOn ? CAMERA.distance * 0.92 : CAMERA.distance;
     player.camDistance = lerp(player.camDistance, targetDist, clamp(dt * 4, 0, 1));

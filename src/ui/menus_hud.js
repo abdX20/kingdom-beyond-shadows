@@ -42,6 +42,7 @@ const CONTROL_GROUPS = Object.freeze([
       Object.freeze({ labelKey: 'controls_light', actions: ['lightAttack'] }),
       Object.freeze({ labelKey: 'controls_heavy', actions: ['heavyAttack'] }),
       Object.freeze({ labelKey: 'controls_parry', actions: ['parry'] }),
+      Object.freeze({ labelKey: 'controls_dodge', actions: ['dodge'] }),
       Object.freeze({ labelKey: 'controls_lockon', actions: ['lockOn'] })
     ])
   }),
@@ -537,7 +538,7 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     }
     // Dialogue inputs
     if (state.mode === 'playing' && quests.isActive()) {
-      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyF') { quests.handleAction('advance'); e.preventDefault(); }
+      if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyE') { quests.handleAction('advance'); e.preventDefault(); }
       if (e.code === 'ArrowUp' || e.code === 'KeyW') { quests.handleAction('up'); e.preventDefault(); }
       if (e.code === 'ArrowDown' || e.code === 'KeyS') { quests.handleAction('down'); e.preventDefault(); }
       if (e.code === 'Digit1') { quests.handleAction('choice:1'); e.preventDefault(); }

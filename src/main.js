@@ -45,6 +45,7 @@ import { createArchitectureSystem } from './world/architecture_puzzles.js';
 import { createCharacterRig } from './gameplay/character_rigs.js';
 import { createPlayerController } from './gameplay/player_controller.js';
 import { createCombatAndGadgets } from './gameplay/combat_gadgets.js';
+import { createCombatFeedback } from './ui/combat_feedback.js';
 import { createAIDirector } from './ai/npc_enemy_ai.js';
 import { t, LOCALE_AR } from './data/locale_ar.js';
 import { createProceduralAudio } from './audio/procedural_audio.js';
@@ -334,6 +335,7 @@ export class InputManager {
       case ACTIONS.moveRight:
         return false; // Axis-driven; folded into moveX/moveY below.
       case ACTIONS.sprint: return this._padButton(pad, b.sprint);
+      case ACTIONS.dodge: return this._padButtonPressed(pad, b.dodge);
       case ACTIONS.jump: return this._padButtonPressed(pad, b.jump);
       case ACTIONS.crouch: return this._padButton(pad, b.crouch);
       case ACTIONS.lightAttack: return this._padButtonPressed(pad, b.lightAttack);
@@ -648,12 +650,15 @@ export class Engine {
     this.playerController.setRig(naderRig);
     this.player.pendant = naderRig.pendant.pendant;
 
+    this.combatFeedback = createCombatFeedback({ scene: this.scene, camera: this.camera });
     this.combat = createCombatAndGadgets({
       scene: this.scene,
       shared: this.shared,
       playerController: this.playerController,
       world: { terrain: this.terrain },
       architecture: this.architecture,
+      audio: this.audio,
+      feedback: this.combatFeedback,
       onToast: (msg) => this.showToast(msg),
       onEcho: (origin, radius, opts) => {
         if (opts && opts.kind === 'bell') {
@@ -1231,6 +1236,9 @@ export class Engine {
     this.updateCamera();
     this.terrain.update(frameDt, this.camera, this.player.pos, this.architecture.state.subRealm);
     this.architecture.update(frameDt, this.shared.uTime.value);
+    if (this.combatFeedback) {
+      this.combatFeedback.update(frameDt, this.ai ? this.ai.enemies : null);
+    }
     if (this.wayfinding) {
       this.wayfinding.update(frameDt, this.player, this.player.yaw, this.shared.uTime.value);
     }
@@ -1317,6 +1325,7 @@ export class Engine {
       this.envRenderTarget = null;
     }
     if (this.combat) this.combat.dispose();
+    if (this.combatFeedback) this.combatFeedback.dispose();
     if (this.wayfinding) this.wayfinding.dispose();
     if (this.ai) this.ai.dispose();
     if (this.playerController) this.playerController.dispose();
@@ -1404,6 +1413,12 @@ async function boot() {
       setBootStage(bootTrack, bootFill, bootStatus, p, BOOT_STAGES[1].statusKey);
     });
 
+    // Unlock procedural WebAudio safely on the very first user gesture.
+    engine.audio = createProceduralAudio();
+    const unlockAudio = () => { if (engine.audio) engine.audio.unlock(); };
+    window.addEventListener('pointerdown', unlockAudio, { once: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { once: true, passive: true });
+
     // Stage: 4km heightfield, Gerstner ocean, instanced foliage, 5 kingdoms & puzzles.
     setBootStage(bootTrack, bootFill, bootStatus, BOOT_STAGES[2].progress, BOOT_STAGES[2].statusKey);
     await engine.loadWorld((fraction) => {
@@ -1418,8 +1433,7 @@ async function boot() {
     engine.resize();
     engine.start();
 
-    // Milestone 4 systems: procedural audio, quests/dialogue, RTL menus + save.
-    engine.audio = createProceduralAudio();
+    // Milestone 4 systems: quests/dialogue, RTL menus + save.
     engine.quests = createQuestDialogueSystem({
       onToast: (msg) => engine.showToast(msg),
       onSaveRequest: () => { if (engine.menus) engine.menus.saveGame(false); },

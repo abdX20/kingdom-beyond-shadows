@@ -5,7 +5,8 @@
 // ============================================================================
 
 import * as THREE from 'three';
-import { WORLD, KINGDOMS, getKingdomAt } from '../core/config.js';
+import { WORLD, KINGDOMS, PHYSICS, getKingdomAt } from '../core/config.js';
+import { loadTreeInstancedParts } from '../core/model_loader.js';
 import {
   SimplexNoise, PRNG, clamp, lerp, smoothstep, fbm2D, ridged2D
 } from '../core/math_noise.js';
@@ -86,61 +87,193 @@ function createBladeGeometry() {
 }
 
 function createTreeGeometries() {
-  const trunk = new THREE.CylinderGeometry(0.22, 0.42, 5.2, 7, 3);
-  trunk.translate(0, 2.6, 0);
-  const oakCanopy = new THREE.IcosahedronGeometry(2.8, 1);
-  oakCanopy.translate(0, 6.1, 0);
-
-  const pineTrunk = new THREE.CylinderGeometry(0.14, 0.34, 6.5, 6, 2);
-  pineTrunk.translate(0, 3.25, 0);
-  const pineCanopy = new THREE.ConeGeometry(2.3, 7.8, 7, 3);
-  pineCanopy.translate(0, 6.3, 0);
-
-  const palmTrunk = new THREE.CylinderGeometry(0.14, 0.28, 6.2, 6, 4);
-  palmTrunk.translate(0, 3.1, 0);
-  const palmParts = [];
-  for (let i = 0; i < 7; i++) {
-    const frond = new THREE.ConeGeometry(0.55, 3.6, 4, 1);
-    frond.rotateZ(Math.PI * 0.42);
-    frond.rotateY((i / 7) * Math.PI * 2);
-    frond.translate(Math.cos((i / 7) * Math.PI * 2) * 1.4, 6.2, Math.sin((i / 7) * Math.PI * 2) * 1.4);
-    palmParts.push(frond);
-  }
-  // Merge fronds into one BufferGeometry without an external addon.
-  let vertexCount = 0;
-  let indexCount = 0;
-  for (const g of palmParts) {
-    vertexCount += g.attributes.position.count;
-    indexCount += g.index ? g.index.count : g.attributes.position.count;
-  }
-  const pos = new Float32Array(vertexCount * 3);
-  const nor = new Float32Array(vertexCount * 3);
-  const uv = new Float32Array(vertexCount * 2);
-  const idx = new Uint16Array(indexCount);
-  let vo = 0, io = 0;
-  for (const g of palmParts) {
-    const p = g.attributes.position;
-    const n = g.attributes.normal;
-    const u = g.attributes.uv;
-    pos.set(p.array, vo * 3);
-    nor.set(n.array, vo * 3);
-    uv.set(u.array, vo * 2);
-    if (g.index) {
-      for (let i = 0; i < g.index.count; i++) idx[io++] = g.index.array[i] + vo;
-    } else {
-      for (let i = 0; i < p.count; i++) idx[io++] = i + vo;
+  function mergeParts(parts) {
+    let vCount = 0;
+    let iCount = 0;
+    for (let p = 0; p < parts.length; p++) {
+      const g = parts[p];
+      if (!g.attributes.normal) g.computeVertexNormals();
+      vCount += g.attributes.position.count;
+      iCount += g.index ? g.index.count : g.attributes.position.count;
     }
-    vo += p.count;
-    g.dispose();
+    const pos = new Float32Array(vCount * 3);
+    const nor = new Float32Array(vCount * 3);
+    const uv = new Float32Array(vCount * 2);
+    const idx = vCount > 65535 ? new Uint32Array(iCount) : new Uint16Array(iCount);
+    let vo = 0, io = 0;
+    for (let p = 0; p < parts.length; p++) {
+      const g = parts[p];
+      const pa = g.attributes.position;
+      const na = g.attributes.normal;
+      const ua = g.attributes.uv;
+      pos.set(pa.array, vo * 3);
+      nor.set(na.array, vo * 3);
+      if (ua) uv.set(ua.array, vo * 2);
+      if (g.index) {
+        const ia = g.index.array;
+        for (let i = 0; i < ia.length; i++) idx[io++] = ia[i] + vo;
+      } else {
+        for (let i = 0; i < pa.count; i++) idx[io++] = i + vo;
+      }
+      vo += pa.count;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    merged.setIndex(new THREE.BufferAttribute(idx, 1));
+    return merged;
   }
-  const palmCanopy = new THREE.BufferGeometry();
-  palmCanopy.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  palmCanopy.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  palmCanopy.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  palmCanopy.setIndex(new THREE.BufferAttribute(idx, 1));
+
+  function sculptFoliageCluster(radius, sx, sy, sz, px, py, pz, seedVal) {
+    const g = new THREE.IcosahedronGeometry(radius, 1);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const lump = 1.0 + 0.14 * Math.sin(x * 2.2 + seedVal) * Math.cos(z * 2.1 - seedVal * 0.7)
+        + 0.08 * Math.sin(y * 3.1 + x * 1.4);
+      x *= sx * lump;
+      y *= sy * lump;
+      z *= sz * lump;
+      p.setXYZ(i, x + px, y + py, z + pz);
+    }
+    g.computeVertexNormals();
+    return g;
+  }
+
+  // 1. OAK (Elora): flared buttress trunk + 4 branches + 7 sculpted foliage clusters
+  const oakTrunkParts = [];
+  const mainOak = new THREE.CylinderGeometry(0.18, 0.44, 4.4, 8, 5);
+  {
+    const p = mainOak.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const t = (y + 2.2) / 4.4;
+      if (t < 0.28) {
+        const f = Math.pow(1 - t / 0.28, 2);
+        const ang = Math.atan2(z, x);
+        const flare = 1 + f * (0.52 + 0.26 * Math.sin(ang * 4.0 + 0.6));
+        x *= flare;
+        z *= flare;
+      }
+      x += Math.sin(t * Math.PI * 0.85) * 0.24;
+      z += Math.sin(t * Math.PI) * 0.10;
+      p.setXYZ(i, x, y + 2.2, z);
+    }
+    mainOak.computeVertexNormals();
+  }
+  oakTrunkParts.push(mainOak);
+
+  const oakBranches = [
+    { y: 3.1, len: 2.35, tilt: 0.76, yaw: 0.45, rTop: 0.06, rBot: 0.15 },
+    { y: 3.35, len: 2.45, tilt: 0.70, yaw: 2.45, rTop: 0.06, rBot: 0.16 },
+    { y: 3.6, len: 2.20, tilt: 0.68, yaw: 4.45, rTop: 0.055, rBot: 0.14 },
+    { y: 3.85, len: 1.85, tilt: 0.48, yaw: 5.55, rTop: 0.05, rBot: 0.12 }
+  ];
+  for (let i = 0; i < oakBranches.length; i++) {
+    const b = oakBranches[i];
+    const limb = new THREE.CylinderGeometry(b.rTop, b.rBot, b.len, 6, 2);
+    limb.translate(0, b.len * 0.5, 0);
+    limb.rotateZ(b.tilt);
+    limb.rotateY(b.yaw);
+    limb.translate(0.16, b.y, 0.08);
+    oakTrunkParts.push(limb);
+  }
+  const oakTrunk = mergeParts(oakTrunkParts);
+
+  const oakCanopy = mergeParts([
+    sculptFoliageCluster(2.15, 1.16, 0.78, 1.14,  0.10, 6.45,  0.05, 1.1),
+    sculptFoliageCluster(1.80, 1.12, 0.74, 1.06,  1.65, 5.25,  0.85, 2.4),
+    sculptFoliageCluster(1.88, 1.10, 0.78, 1.08, -1.65, 5.55,  0.55, 3.7),
+    sculptFoliageCluster(1.82, 1.14, 0.76, 1.04, -0.30, 5.40, -1.55, 4.9),
+    sculptFoliageCluster(1.42, 1.08, 0.72, 1.05,  1.25, 4.65, -1.15, 6.2),
+    sculptFoliageCluster(1.45, 1.05, 0.72, 1.02, -1.10, 4.80,  1.35, 7.5),
+    sculptFoliageCluster(1.30, 1.08, 0.70, 1.04, -0.25, 7.45,  0.20, 8.8)
+  ]);
+
+  // 2. PINE (Varion): root-flared trunk + 5 tiered bough cones
+  const pineTrunk = new THREE.CylinderGeometry(0.09, 0.35, 5.8, 7, 3);
+  {
+    const p = pineTrunk.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const t = (y + 2.9) / 5.8;
+      if (t < 0.22) {
+        const f = 1 + Math.pow(1 - t / 0.22, 2) * 0.45;
+        x *= f; z *= f;
+      }
+      p.setXYZ(i, x, y + 2.9, z);
+    }
+    pineTrunk.computeVertexNormals();
+  }
+  const pineTiers = [
+    { r: 2.55, h: 2.9, y: 3.15, rot: 0.00 },
+    { r: 2.18, h: 2.7, y: 4.50, rot: 0.42 },
+    { r: 1.74, h: 2.5, y: 5.80, rot: 0.84 },
+    { r: 1.24, h: 2.2, y: 7.00, rot: 1.26 },
+    { r: 0.72, h: 1.8, y: 8.05, rot: 1.68 }
+  ];
+  const pineCanopyParts = [];
+  for (let i = 0; i < pineTiers.length; i++) {
+    const t = pineTiers[i];
+    const cone = new THREE.ConeGeometry(t.r, t.h, 8, 2);
+    const p = cone.attributes.position;
+    for (let j = 0; j < p.count; j++) {
+      let x = p.getX(j), y = p.getY(j), z = p.getZ(j);
+      if (y < -t.h * 0.25) {
+        const ang = Math.atan2(z, x);
+        const scallop = 1.0 + 0.12 * Math.sin(ang * 4.0 + i * 1.1);
+        x *= scallop;
+        z *= scallop;
+        y -= 0.14 * (0.5 + 0.5 * Math.cos(ang * 4.0));
+      }
+      p.setXYZ(j, x, y, z);
+    }
+    cone.rotateY(t.rot);
+    cone.translate(0, t.y, 0);
+    cone.computeVertexNormals();
+    pineCanopyParts.push(cone);
+  }
+  const pineCanopy = mergeParts(pineCanopyParts);
+
+  // 3. PALM (Zahir): curved ringed trunk + 9 arching fronds
+  const palmTrunk = new THREE.CylinderGeometry(0.13, 0.30, 6.4, 7, 8);
+  {
+    const p = palmTrunk.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const t = (y + 3.2) / 6.4;
+      const ring = 1 + Math.sin(t * 26) * 0.045;
+      x = x * ring + t * t * 1.15;
+      z = z * ring + Math.sin(t * 2.1) * 0.18;
+      p.setXYZ(i, x, y + 3.2, z);
+    }
+    palmTrunk.computeVertexNormals();
+  }
+  const palmParts = [];
+  for (let i = 0; i < 9; i++) {
+    const yaw = (i / 9) * Math.PI * 2;
+    const inner = new THREE.ConeGeometry(0.46, 2.2, 4, 1);
+    inner.scale(1.0, 1.0, 0.32);
+    inner.rotateZ(-Math.PI * 0.34);
+    inner.translate(0.95, 0.42, 0);
+    inner.rotateY(yaw);
+    inner.translate(1.15, 6.25, 0.15);
+    palmParts.push(inner);
+
+    const outer = new THREE.ConeGeometry(0.38, 2.2, 4, 1);
+    outer.scale(1.0, 1.0, 0.28);
+    outer.rotateZ(-Math.PI * 0.62);
+    outer.translate(2.55, 0.25, 0);
+    outer.rotateY(yaw);
+    outer.translate(1.15, 6.25, 0.15);
+    palmParts.push(outer);
+  }
+  const palmCanopy = mergeParts(palmParts);
 
   return {
-    oak: { trunk, canopy: oakCanopy },
+    oak: { trunk: oakTrunk, canopy: oakCanopy },
     pine: { trunk: pineTrunk, canopy: pineCanopy },
     palm: { trunk: palmTrunk, canopy: palmCanopy }
   };
@@ -266,10 +399,11 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const r = ridged2D(x * 0.0026, z * 0.0026, 4, 2.05, 0.5, noise);
     const fine = fbm2D(x * 0.013, z * 0.013, 3, 2.0, 0.5, noise) * 3.4;
 
-    // Elora: misty twilight hills, winding river, Eastern deep cavern (-60m).
+    // Elora: misty twilight hills, winding river, Eastern cave basin (-60m below).
     const riverLine = -260 + Math.sin(x * 0.0022) * 130;
     const river = Math.exp(-Math.pow((z - riverLine) / 62, 2)) * 28;
-    const cave = islandMask(x, z, -610, -150, 95, 95) * 88;
+    // Wider, shallower cut keeps the cave pit legible while giving soft outer rims.
+    const cave = islandMask(x, z, -610, -150, 110, 108) * 52;
     const hElora = 38 + f * 62 + r * 22 - river - cave;
 
     // Varion: glacial ridges and twin Citadel peaks up to +480m.
@@ -301,10 +435,21 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     h = lerp(h, -46, smoothstep(1900, 2150, edge));
 
     // Keep Elora's mossy highlands (including Ash Village) clearly above the
-    // global ocean plane; the Eastern deep cavern stays the sole intentional cut.
-    const caveCut = islandMask(x, z, -610, -150, 125, 125);
+    // global ocean plane; only the softened cave basin stays as a shallow cut.
+    const caveCut = islandMask(x, z, -610, -150, 118, 118) * 0.72;
     const eloraLand = smoothstep(0.25, 0.70, w[0]) * (1 - caveCut);
     h = lerp(h, Math.max(h, WORLD.seaLevel + 7.0 + fine * 0.5), eloraLand);
+
+    // Smooth walkable land causeway from the western rim into the Five-Eyed
+    // Cave pad: eliminates the former impassable water moat & sheer cliffs.
+    if (x > -780 && x < -595 && Math.abs(z + 150) < 64) {
+      const along = clamp((x + 740) / 110, 0, 1);
+      const rampY = lerp(73.5, 26.0, along);
+      const fadeX = smoothstep(-775, -735, x) * (1 - smoothstep(-635, -595, x));
+      const zCenter = -150 + Math.sin((x + 740) * 0.012) * 5;
+      const fadeZ = 1 - smoothstep(20, 62, Math.abs(z - zCenter));
+      h = lerp(h, rampY, fadeX * fadeZ);
+    }
 
     // Flatten landmark pads for clean architecture placement.
     for (let i = 0; i < TERRAIN_PADS.length; i++) {
@@ -689,9 +834,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   const grassMaterial = createGrassMaterial(shared);
   const treeGeos = createTreeGeometries();
   const canopyMaterials = {
-    oak: createCanopyMaterial(shared, 0x2e4a34),
-    pine: createCanopyMaterial(shared, 0x3c5c68),
-    palm: createCanopyMaterial(shared, 0x4c6a3a)
+    oak: createCanopyMaterial(shared, 0x3b6642),
+    pine: createCanopyMaterial(shared, 0x446e7a),
+    palm: createCanopyMaterial(shared, 0x567c3f)
   };
   const trunkMaterials = {
     oak: new THREE.MeshStandardMaterial({ map: textures.textures.elora_timber.albedo, roughness: 0.9 }),
@@ -700,6 +845,46 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   };
 
   let grassDensity = preset.grassDensity;
+  let customTreeParts = null;
+
+  // Reusable typed buffers: zero Matrix4.clone() or array growth per blade/tree.
+  const MAX_GRASS_BLADES = 1400;
+  const MAX_TREE_INSTANCES = 48;
+  const GRASS_MATRIX_BUFFER = new Float32Array(MAX_GRASS_BLADES * 16);
+  const GRASS_BLADE_BUFFER = new Float32Array(MAX_GRASS_BLADES * 3);
+  const TREE_MATRIX_BUFFER = new Float32Array(MAX_TREE_INSTANCES * 16);
+
+  function applyCustomTreesToChunk(chunk) {
+    const count = chunk.treeMatrixCount || 0;
+    if (!customTreeParts || !chunk.treeMatrices || count === 0) return;
+    if (chunk.trunks) { group.remove(chunk.trunks); chunk.trunks = null; }
+    if (chunk.canopies) { group.remove(chunk.canopies); chunk.canopies = null; }
+    if (chunk.customTrees) {
+      for (let i = 0; i < chunk.customTrees.length; i++) group.remove(chunk.customTrees[i]);
+    }
+    const list = [];
+    const vis = chunk.mesh ? chunk.mesh.visible : true;
+    const matrices = chunk.treeMatrices.subarray(0, count * 16);
+    for (let p = 0; p < customTreeParts.length; p++) {
+      const part = customTreeParts[p];
+      const inst = new THREE.InstancedMesh(part.geometry, part.material, count);
+      inst.name = 'tree_ext_' + chunk.cx + '_' + chunk.cz + '_' + p;
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      inst.visible = vis;
+      inst.instanceMatrix.array.set(matrices);
+      inst.instanceMatrix.needsUpdate = true;
+      group.add(inst);
+      list.push(inst);
+    }
+    chunk.customTrees = list;
+  }
+
+  loadTreeInstancedParts(7.4).then((parts) => {
+    if (!parts) return;
+    customTreeParts = parts;
+    for (const chunk of chunks.values()) applyCustomTreesToChunk(chunk);
+  });
   const scratchMatrix = new THREE.Matrix4();
   const scratchPos = new THREE.Vector3();
   const scratchQuat = new THREE.Quaternion();
@@ -720,12 +905,14 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       group.remove(chunk.canopies);
       chunk.canopies = null;
     }
+    if (chunk.customTrees) {
+      for (let i = 0; i < chunk.customTrees.length; i++) group.remove(chunk.customTrees[i]);
+      chunk.customTrees = null;
+    }
     const center = chunkCenter(chunk.cx, chunk.cz);
     const rng = new PRNG((seed ^ (chunk.cx * 73856093) ^ (chunk.cz * 19349663)) >>> 0);
-    const targetGrass = Math.round(1100 * grassDensity);
-    const matrices = [];
-    const bladeData = [];
-    const treeTransforms = [];
+    const targetGrass = Math.min(MAX_GRASS_BLADES, Math.round(1100 * grassDensity));
+    let grassCount = 0;
 
     for (let i = 0; i < targetGrass; i++) {
       const x = center.x + rng.range(-WORLD.chunkSize * 0.5, WORLD.chunkSize * 0.5);
@@ -742,18 +929,22 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       scratchQuat.setFromEuler(scratchEuler);
       scratchScale.set(sx, sy, sx);
       scratchMatrix.compose(scratchPos, scratchQuat, scratchScale);
-      matrices.push(scratchMatrix.clone());
-      bladeData.push(rng.next(), rng.next(), sy);
+      GRASS_MATRIX_BUFFER.set(scratchMatrix.elements, grassCount * 16);
+      const bo = grassCount * 3;
+      GRASS_BLADE_BUFFER[bo] = rng.next();
+      GRASS_BLADE_BUFFER[bo + 1] = rng.next();
+      GRASS_BLADE_BUFFER[bo + 2] = sy;
+      grassCount++;
     }
-    if (matrices.length > 0) {
+    if (grassCount > 0) {
       const instGeo = bladeGeo.clone();
-      const inst = new THREE.InstancedMesh(instGeo, grassMaterial, matrices.length);
+      const inst = new THREE.InstancedMesh(instGeo, grassMaterial, grassCount);
       inst.name = `grass_${chunk.cx}_${chunk.cz}`;
       inst.frustumCulled = false;
-      for (let i = 0; i < matrices.length; i++) inst.setMatrixAt(i, matrices[i]);
+      inst.instanceMatrix.array.set(GRASS_MATRIX_BUFFER.subarray(0, grassCount * 16));
       inst.instanceMatrix.needsUpdate = true;
       instGeo.setAttribute('aBladeData', new THREE.InstancedBufferAttribute(
-        new Float32Array(bladeData), 3
+        GRASS_BLADE_BUFFER.slice(0, grassCount * 3), 3
       ));
       chunk.grass = inst;
       group.add(inst);
@@ -766,38 +957,87 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     else if (bCenter[2] > bCenter[0]) type = 'palm';
     const treeChance = type === 'oak' ? 0.55 : (type === 'pine' ? 0.35 : 0.16);
     const treeCount = Math.round(24 * grassDensity * treeChance);
-    for (let i = 0; i < treeCount; i++) {
+    let treeCountOut = 0;
+    for (let i = 0; i < treeCount && treeCountOut < MAX_TREE_INSTANCES; i++) {
       const x = center.x + rng.range(-WORLD.chunkSize * 0.46, WORLD.chunkSize * 0.46);
       const z = center.z + rng.range(-WORLD.chunkSize * 0.46, WORLD.chunkSize * 0.46);
       const h = heightAt(x, z);
       if (h < WORLD.seaLevel + 2 || h > 420) continue;
+      let onPadCore = false;
+      for (let p = 0; p < TERRAIN_PADS.length; p++) {
+        const pad = TERRAIN_PADS[p];
+        if (Math.hypot(x - pad.x, z - pad.z) < pad.radius * 0.45) { onPadCore = true; break; }
+      }
+      if (onPadCore) continue;
       const s = rng.range(0.75, 1.6);
       scratchPos.set(x, h - 0.2, z);
       scratchEuler.set(0, rng.range(0, Math.PI * 2), rng.range(-0.05, 0.05));
       scratchQuat.setFromEuler(scratchEuler);
       scratchScale.set(s, s * rng.range(0.85, 1.25), s);
       scratchMatrix.compose(scratchPos, scratchQuat, scratchScale);
-      treeTransforms.push(scratchMatrix.clone());
+      TREE_MATRIX_BUFFER.set(scratchMatrix.elements, treeCountOut * 16);
+      treeCountOut++;
     }
-    if (treeTransforms.length > 0) {
-      const trunks = new THREE.InstancedMesh(treeGeos[type].trunk, trunkMaterials[type], treeTransforms.length);
-      const canopies = new THREE.InstancedMesh(treeGeos[type].canopy, canopyMaterials[type], treeTransforms.length);
+    chunk.treeMatrixCount = treeCountOut;
+    chunk.treeMatrices = treeCountOut > 0 ? TREE_MATRIX_BUFFER.slice(0, treeCountOut * 16) : null;
+    if (treeCountOut > 0 && customTreeParts) {
+      applyCustomTreesToChunk(chunk);
+    } else if (treeCountOut > 0) {
+      const trunks = new THREE.InstancedMesh(treeGeos[type].trunk, trunkMaterials[type], treeCountOut);
+      const canopies = new THREE.InstancedMesh(treeGeos[type].canopy, canopyMaterials[type], treeCountOut);
       trunks.name = `trunks_${chunk.cx}_${chunk.cz}`;
       canopies.name = `canopies_${chunk.cx}_${chunk.cz}`;
       trunks.castShadow = true;
       trunks.receiveShadow = true;
       canopies.castShadow = true;
       canopies.receiveShadow = true;
-      for (let i = 0; i < treeTransforms.length; i++) {
-        trunks.setMatrixAt(i, treeTransforms[i]);
-        canopies.setMatrixAt(i, treeTransforms[i]);
-      }
+      const matrices = chunk.treeMatrices;
+      trunks.instanceMatrix.array.set(matrices);
+      canopies.instanceMatrix.array.set(matrices);
       trunks.instanceMatrix.needsUpdate = true;
       canopies.instanceMatrix.needsUpdate = true;
       chunk.trunks = trunks;
       chunk.canopies = canopies;
       group.add(trunks);
       group.add(canopies);
+    }
+  }
+
+  // FIFO foliage build queue: at most one chunk's foliage per gameplay frame,
+  // fully decoupled from terrain mesh rebuilds (which are also budgeted to 1).
+  const foliageQueue = [];
+  const queuedFoliage = new Set();
+
+  function queueFoliage(chunk) {
+    if (queuedFoliage.has(chunk)) return;
+    queuedFoliage.add(chunk);
+    foliageQueue.push(chunk);
+  }
+
+  function cancelFoliage(chunk) {
+    if (!queuedFoliage.has(chunk)) return;
+    queuedFoliage.delete(chunk);
+    const idx = foliageQueue.indexOf(chunk);
+    if (idx !== -1) foliageQueue.splice(idx, 1);
+  }
+
+  function flushFoliageQueue(budget = 1) {
+    let built = 0;
+    while (built < budget && foliageQueue.length > 0) {
+      const chunk = foliageQueue.shift();
+      queuedFoliage.delete(chunk);
+      if (!chunk || chunk.mesh === null) continue;
+      const vis = chunk.mesh.visible;
+      makeChunkFoliage(chunk);
+      if (!vis) {
+        if (chunk.grass) chunk.grass.visible = false;
+        if (chunk.trunks) chunk.trunks.visible = false;
+        if (chunk.canopies) chunk.canopies.visible = false;
+        if (chunk.customTrees) {
+          for (let i = 0; i < chunk.customTrees.length; i++) chunk.customTrees[i].visible = false;
+        }
+      }
+      built++;
     }
   }
 
@@ -911,7 +1151,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   const FOG_COLORS = KINGDOMS.map((k) => new THREE.Color(k.fogColor).lerp(FOG_LIFT, 0.22));
   const GRASS_TINTS = [0x4b7450, 0x6b8891, 0x9c8552, 0x5b8d87, 0x7d8574]
     .map((hex) => new THREE.Color(hex));
-  let rebuildBudget = 0;
+  let rebuildBudget = 1;
   function update(dt, camera, playerPos, subRealm) {
     skyDome.position.copy(camera.position);
     shared.uHeartDir.value.copy(shared.uHeartPos.value).sub(camera.position).normalize();
@@ -948,7 +1188,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     // Chunk streaming & LOD upgrades with a per-frame rebuild budget.
     const camCx = clamp(Math.floor((camera.position.x + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
     const camCz = clamp(Math.floor((camera.position.z + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
-    rebuildBudget = 3;
+    rebuildBudget = 1;
     for (let cz = 0; cz < WORLD.chunksPerAxis; cz++) {
       for (let cx = 0; cx < WORLD.chunksPerAxis; cx++) {
         const inRange = Math.max(Math.abs(cx - camCx), Math.abs(cz - camCz)) <= streamRadius;
@@ -956,11 +1196,13 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
         let chunk = chunks.get(key);
         if (!inRange) {
           chunkReady[cz * WORLD.chunksPerAxis + cx] = 0;
+          if (chunk) cancelFoliage(chunk);
           if (chunk && chunk.mesh && chunk.mesh.visible) {
             chunk.mesh.visible = false;
             if (chunk.grass) chunk.grass.visible = false;
             if (chunk.trunks) chunk.trunks.visible = false;
             if (chunk.canopies) chunk.canopies.visible = false;
+            if (chunk.customTrees) for (let i = 0; i < chunk.customTrees.length; i++) chunk.customTrees[i].visible = false;
           }
           continue;
         }
@@ -969,7 +1211,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
           chunk = { cx, cz, lod: -1, mesh: null, grass: null, trunks: null, canopies: null };
           chunks.set(key, chunk);
           rebuildChunk(chunk, Math.min(1, currentMaxLod));
-          makeChunkFoliage(chunk);
+          queueFoliage(chunk);
           rebuildBudget--;
           continue;
         }
@@ -978,13 +1220,19 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
           rebuildChunk(chunk, lod);
           rebuildBudget--;
         }
+        if (!chunk.grass && !chunk.trunks && !chunk.canopies && !chunk.customTrees) {
+          queueFoliage(chunk);
+        }
         chunkReady[cz * WORLD.chunksPerAxis + cx] = 1;
         if (chunk.mesh) chunk.mesh.visible = true;
         if (chunk.grass) chunk.grass.visible = true;
         if (chunk.trunks) chunk.trunks.visible = true;
         if (chunk.canopies) chunk.canopies.visible = true;
+        if (chunk.customTrees) for (let i = 0; i < chunk.customTrees.length; i++) chunk.customTrees[i].visible = true;
       }
     }
+    // One chunk's foliage per frame, always decoupled from mesh rebuilds.
+    flushFoliageQueue(1);
     updateHorizonBounds(camera.position.x, camera.position.z);
   }
 
@@ -998,7 +1246,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     }
     setReflectionResolution(nextPreset.oceanReflections);
     if (densityChanged) {
-      for (const chunk of chunks.values()) makeChunkFoliage(chunk);
+      for (const chunk of chunks.values()) queueFoliage(chunk);
     }
   }
 

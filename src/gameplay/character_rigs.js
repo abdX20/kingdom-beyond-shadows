@@ -436,6 +436,7 @@ function animateCloak(rig, dt, speed, time) {
 //       parry|dodge|hit|interact|telegraph|stagger
 export function animateRig(rig, dt, state) {
   if (!rig || !rig.root) return;
+  dt = clamp(dt || 0, 0, 0.1);
   if (rig.externalModel) { updateCharacterModel(rig, dt, state); return; }
   const time = state.time || 0;
   const speed = state.moveSpeed || 0;
@@ -496,6 +497,13 @@ export function animateRig(rig, dt, state) {
     spineLean = -0.22; chestLean = -0.14; headNod = 0.14;
     lSh = 0.36; rSh = 0.38; lEl = 0.50; rEl = 0.50;
     lHip = 0.12; rHip = -0.10; lKnee = 0.24; rKnee = 0.28;
+  } else if (pose === 'death') {
+    // Procedural fallback collapse; GLTF rigs use the bound Death clip instead.
+    hipBob = -0.58;
+    spineLean = 0.52; chestLean = 0.38; headNod = 0.32;
+    lHip = -0.42; rHip = 0.34; lKnee = 0.82; rKnee = 0.72;
+    lSh = 0.55; rSh = 0.62; lEl = 0.88; rEl = 0.88;
+    lShZ = 0.34; rShZ = -0.34;
   } else if (pose === 'attack_light') {
     const swing = Math.sin(attackPhase * Math.PI);
     const windup = attackPhase < 0.25 ? attackPhase / 0.25 : 1;

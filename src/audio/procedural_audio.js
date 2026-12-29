@@ -32,14 +32,20 @@ export function createProceduralAudio() {
   function ensure() {
     if (!AudioCtx) return null;
     if (!ctx) {
-      ctx = new AudioCtx();
-      master = ctx.createGain();
-      musicBus = ctx.createGain();
-      sfxBus = ctx.createGain();
-      musicBus.connect(master);
-      sfxBus.connect(master);
-      master.connect(ctx.destination);
-      applyVolumes();
+      try {
+        ctx = new AudioCtx();
+        master = ctx.createGain();
+        musicBus = ctx.createGain();
+        sfxBus = ctx.createGain();
+        musicBus.connect(master);
+        sfxBus.connect(master);
+        master.connect(ctx.destination);
+        applyVolumes();
+      } catch (_) {
+        ctx = null;
+        master = null;
+        return null;
+      }
     }
     return ctx;
   }
@@ -61,11 +67,15 @@ export function createProceduralAudio() {
     }
     if (c.state === 'running' && !started) {
       started = true;
-      startMusic();
+      try { startMusic(); } catch (_) { /* audio unavailable */ }
     }
     return c.state === 'running';
   }
 
+  // Safe to call on any first user gesture; never throws if audio is suspended/blocked.
+  function unlock() { return resume(); }
+
+  function ready() { return !!ctx && ctx.state === 'running'; }
   function now() { return ctx ? ctx.currentTime : 0; }
 
   function envGain(bus, t0, a = 0.01, d = 0.2, peak = 0.2) {
@@ -156,9 +166,9 @@ export function createProceduralAudio() {
   function isMuted() { return muted; }
   function getState() { return { ...state, muted, ready: !!ctx }; }
 
-  function playUi() { if (!ctx) return; const t0 = now(); oscTone({ type: 'triangle', freq: 660, t0, dur: 0.08, gain: 0.06 }); oscTone({ type: 'sine', freq: 990, t0: t0 + 0.02, dur: 0.06, gain: 0.03 }); }
+  function playUi() { if (!ready()) return; const t0 = now(); oscTone({ type: 'triangle', freq: 660, t0, dur: 0.08, gain: 0.06 }); oscTone({ type: 'sine', freq: 990, t0: t0 + 0.02, dur: 0.06, gain: 0.03 }); }
   function playFootstep(surface = 'stone') {
-    if (!ctx) return;
+    if (!ready()) return;
     const t0 = now();
     if (t0 - lastFoot < 0.28) return;
     lastFoot = t0;
@@ -166,24 +176,74 @@ export function createProceduralAudio() {
     noiseBurst({ t0, dur: soft ? 0.09 : 0.05, gain: soft ? 0.04 : 0.055, hp: soft ? 200 : 500, lp: soft ? 1800 : 3500 });
     oscTone({ type: 'sine', freq: soft ? 90 : 130, t0, dur: 0.05, gain: 0.02, slideTo: 60 });
   }
-  function playSword() { if (!ctx) return; const t0 = now(); noiseBurst({ t0, dur: 0.12, gain: 0.09, hp: 1800, lp: 8000 }); oscTone({ type: 'sawtooth', freq: 900, t0, dur: 0.12, gain: 0.03, slideTo: 300 }); }
-  function playParry() { if (!ctx) return; const t0 = now(); oscTone({ type: 'triangle', freq: 1320, t0, dur: 0.5, gain: 0.07 }); oscTone({ type: 'sine', freq: 1980, t0: t0 + 0.01, dur: 0.35, gain: 0.035 }); oscTone({ type: 'sine', freq: 660, t0, dur: 0.35, gain: 0.03 }); }
-  function playHit() { if (!ctx) return; const t0 = now(); noiseBurst({ t0, dur: 0.09, gain: 0.12, hp: 120, lp: 2200 }); oscTone({ type: 'square', freq: 120, t0, dur: 0.08, gain: 0.05, slideTo: 55 }); }
-  function playDodge() { if (!ctx) return; const t0 = now(); noiseBurst({ t0, dur: 0.18, gain: 0.06, hp: 800, lp: 5000 }); oscTone({ type: 'sine', freq: 260, t0, dur: 0.16, gain: 0.03, slideTo: 520 }); }
+
+  // Fast, bright blade whoosh for light strikes.
+  function playLightWhoosh() {
+    if (!ready()) return;
+    const t0 = now();
+    noiseBurst({ t0, dur: 0.14, gain: 0.11, hp: 1400, lp: 7600 });
+    oscTone({ type: 'sawtooth', freq: 1100, t0, dur: 0.13, gain: 0.035, slideTo: 320 });
+    oscTone({ type: 'sine', freq: 520, t0, dur: 0.09, gain: 0.02, slideTo: 240 });
+  }
+
+  // Deep, wide cleave whoosh with a low resonant sweep for heavy attacks.
+  function playHeavyWhoosh() {
+    if (!ready()) return;
+    const t0 = now();
+    noiseBurst({ t0, dur: 0.26, gain: 0.14, hp: 420, lp: 4200 });
+    oscTone({ type: 'sawtooth', freq: 640, t0, dur: 0.24, gain: 0.045, slideTo: 140 });
+    oscTone({ type: 'triangle', freq: 180, t0, dur: 0.22, gain: 0.06, slideTo: 72 });
+  }
+
+  // Melee impact: low body thud plus a short metallic spark ping.
+  function playImpact(heavy = false) {
+    if (!ready()) return;
+    const t0 = now();
+    noiseBurst({ t0, dur: heavy ? 0.15 : 0.10, gain: heavy ? 0.16 : 0.12, hp: 130, lp: heavy ? 2600 : 3200 });
+    oscTone({ type: 'sine', freq: heavy ? 130 : 160, t0, dur: heavy ? 0.18 : 0.11, gain: heavy ? 0.10 : 0.07, slideTo: 48 });
+    oscTone({ type: 'square', freq: heavy ? 110 : 140, t0, dur: 0.07, gain: 0.04, slideTo: 55 });
+    // Metallic spark overtones
+    oscTone({ type: 'triangle', freq: heavy ? 1480 : 1860, t0: t0 + 0.008, dur: heavy ? 0.22 : 0.14, gain: 0.045, slideTo: heavy ? 980 : 1320 });
+    oscTone({ type: 'sine', freq: heavy ? 2960 : 3520, t0: t0 + 0.012, dur: 0.10, gain: 0.022 });
+  }
+
+  // Bright metallic resonant chime for Perfect Parry / Perfect Evade.
+  function playResonantChime() {
+    if (!ready()) return;
+    const t0 = now();
+    const partials = [880, 1320, 1980, 2640, 3520];
+    const gains = [0.055, 0.06, 0.045, 0.028, 0.016];
+    for (let i = 0; i < partials.length; i++) {
+      oscTone({ type: 'sine', freq: partials[i], t0: t0 + i * 0.006, dur: 0.70 - i * 0.08, gain: gains[i] });
+    }
+    oscTone({ type: 'triangle', freq: 660, t0, dur: 0.42, gain: 0.03 });
+    noiseBurst({ t0, dur: 0.05, gain: 0.05, hp: 2400, lp: 9000 });
+  }
+
+  function playSword() { playLightWhoosh(); }
+  function playParry() { playResonantChime(); }
+  function playHit() { playImpact(false); }
+  function playDodge() {
+    if (!ready()) return;
+    const t0 = now();
+    noiseBurst({ t0, dur: 0.18, gain: 0.06, hp: 800, lp: 5000 });
+    oscTone({ type: 'sine', freq: 260, t0, dur: 0.16, gain: 0.03, slideTo: 520 });
+  }
   function playGadget(slot = 0) {
-    if (!ctx) return; const t0 = now();
+    if (!ready()) return; const t0 = now();
     const freqs = [523.25, 392, 783.99, 329.63];
     oscTone({ type: 'triangle', freq: freqs[slot] || 440, t0, dur: 0.22, gain: 0.07 });
     oscTone({ type: 'sine', freq: (freqs[slot] || 440) * 1.5, t0: t0 + 0.03, dur: 0.18, gain: 0.035 });
     if (slot === 1) noiseBurst({ t0, dur: 0.08, gain: 0.05, hp: 900, lp: 5000 });
     if (slot === 3) oscTone({ type: 'sine', freq: 220, t0: t0 + 0.05, dur: 0.5, gain: 0.05 });
   }
-  function playEcho() { if (!ctx) return; const t0 = now(); oscTone({ type: 'sine', freq: 220, t0, dur: 1.4, gain: 0.05, slideTo: 880 }); oscTone({ type: 'triangle', freq: 440, t0: t0 + 0.1, dur: 1.1, gain: 0.035, slideTo: 1760 }); noiseBurst({ t0, dur: 0.6, gain: 0.02, hp: 1200, lp: 7000, bus: musicBus }); }
-  function playQuest() { if (!ctx) return; const t0 = now(); [392, 523.25, 659.25].forEach((f, i) => oscTone({ type: 'sine', freq: f, t0: t0 + i * 0.09, dur: 0.28, gain: 0.05 })); }
+  function playEcho() { if (!ready()) return; const t0 = now(); oscTone({ type: 'sine', freq: 220, t0, dur: 1.4, gain: 0.05, slideTo: 880 }); oscTone({ type: 'triangle', freq: 440, t0: t0 + 0.1, dur: 1.1, gain: 0.035, slideTo: 1760 }); noiseBurst({ t0, dur: 0.6, gain: 0.02, hp: 1200, lp: 7000, bus: musicBus }); }
+  function playQuest() { if (!ready()) return; const t0 = now(); [392, 523.25, 659.25].forEach((f, i) => oscTone({ type: 'sine', freq: f, t0: t0 + i * 0.09, dur: 0.28, gain: 0.05 })); }
 
   return {
-    resume, ensure, setKingdom,
+    resume, unlock, ensure, ready, setKingdom,
     setMaster, setMusic, setSfx, toggleMute, isMuted, getState,
-    playUi, playFootstep, playSword, playParry, playHit, playDodge, playGadget, playEcho, playQuest
+    playUi, playFootstep, playLightWhoosh, playHeavyWhoosh, playImpact, playResonantChime,
+    playSword, playParry, playHit, playDodge, playGadget, playEcho, playQuest
   };
 }

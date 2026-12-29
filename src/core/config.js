@@ -262,8 +262,8 @@ export const PHYSICS = Object.freeze({
   groundFriction: 12.0,
   airControl: 0.35,
   jumpVelocity: 8.6,
-  stepHeight: 0.45,
-  maxSlopeDegrees: 48,
+  stepHeight: 0.55,
+  maxSlopeDegrees: 58,
   buoyancy: 9.8,
   waterDrag: 3.2,
   skiffMaxSpeed: 14.0
@@ -358,7 +358,7 @@ export const KEYBINDINGS = Object.freeze({
   parry: Object.freeze(['KeyQ']),
   echoVision: Object.freeze(['KeyV']),
   memoryBurst: Object.freeze(['KeyE']),
-  interact: Object.freeze(['KeyF', 'KeyE']),
+  interact: Object.freeze(['KeyE']),
   gadget1: Object.freeze(['Digit1']),
   gadget2: Object.freeze(['Digit2']),
   gadget3: Object.freeze(['Digit3']),
@@ -379,7 +379,8 @@ export const KEYBINDINGS = Object.freeze({
   lutMood1: Object.freeze(['F6']),
   lutMood2: Object.freeze(['F7']),
   lutMood3: Object.freeze(['F8']),
-  lutMood4: Object.freeze(['F9'])
+  lutMood4: Object.freeze(['F9']),
+  dodge: Object.freeze(['KeyF'])
 });
 
 export const ACTIONS = Object.freeze(
@@ -397,6 +398,7 @@ export const GAMEPAD_MAP = Object.freeze({
   buttons: Object.freeze({
     jump: 0,
     sprint: 1,
+    dodge: 5,
     interact: 2,
     lightAttack: 2,
     heavyAttack: 3,
