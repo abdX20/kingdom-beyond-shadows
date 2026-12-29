@@ -856,6 +856,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     cylinder(cx, g + 42.5, cz, 6.2, 5.8, 2.2, materials.elora_monolith, { collide: false, segments: 14 });
     const roof = new THREE.Mesh(new THREE.ConeGeometry(6.8, 11, 12), materials.elora_thatch);
     roof.position.set(cx, g + 49, cz);
+    roof.castShadow = true;
+    roof.receiveShadow = true;
     group.add(roof);
     // Spiral ascent of stone steps & 5 bronze bells.
     const bells = [];
@@ -867,6 +869,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       box(sx, sy, sz, 3.4, 0.45, 1.5, materials.elora_monolith, { rotY: -a, collide: false });
       const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.05, 1.8, 10), materials.lantern_brass);
       bell.position.set(sx, sy + 2.1, sz);
+      bell.castShadow = true;
       group.add(bell);
       bells.push(bell);
       addInteractable(`bell_${i + 1}`, i === 4 ? 'hud_ring_bell' : 'hud_examine',
@@ -926,6 +929,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       new THREE.MeshStandardMaterial({ color: 0x274c63, metalness: 0.92, roughness: 0.08 })
     );
     ceiling.position.set(lx, lg + 12.8, lz);
+    ceiling.castShadow = true;
+    ceiling.receiveShadow = true;
     group.add(ceiling);
     const altar = cylinder(lx, lg + 1.1, lz, 1.6, 2.0, 2.2, materials.five_eyed_stone, { collide: true });
     void altar;
@@ -1140,6 +1145,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     cylinder(kx, kg + 4, kz, 4.2, 4.8, 8, materials.zahir_sandstone, { collide: true });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(4.3, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), materials.arcadia_gold);
     dome.position.set(kx, kg + 8, kz);
+    dome.castShadow = true;
+    dome.receiveShadow = true;
     group.add(dome);
     const telescope = cylinder(kx + 1.5, kg + 9.5, kz + 1.5, 0.45, 0.65, 5.2, materials.lantern_brass,
       { rotZ: 0.7, collide: false });
@@ -1163,6 +1170,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const tent = new THREE.Mesh(new THREE.ConeGeometry(6.5, 6.0, 4), materials.zahir_sandstone);
     tent.position.set(ox + 20, og + 3, oz + 22);
     tent.rotation.y = Math.PI * 0.25;
+    tent.castShadow = true;
+    tent.receiveShadow = true;
     group.add(tent);
 
     // Valley of Missing Stars: broken obelisks & geometric shadow vents.
@@ -1316,6 +1325,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       const ig = terrain.heightAt(ix, iz);
       const peak = new THREE.Mesh(new THREE.ConeGeometry(14, 22, 7), materials.varion_basalt);
       peak.position.set(ix, ig + 8, iz);
+      peak.castShadow = true;
+      peak.receiveShadow = true;
       group.add(peak);
       // Submerged ruin arches.
       for (let a = 0; a < 3; a++) {
@@ -1449,6 +1460,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       materials.arcadia_gold
     );
     archiveDome.position.set(ax, ag + 15.4, az);
+    archiveDome.castShadow = true;
+    archiveDome.receiveShadow = true;
     group.add(archiveDome);
     // Shadow Catacombs tunnel arches beneath the archive.
     for (let i = 0; i < 6; i++) {
@@ -1522,6 +1535,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     cylinder(sx, sg + 45, sz, 6.5, 13, 90, materials.arcadia_marble, { collide: true, segments: 10 });
     const spireTip = new THREE.Mesh(new THREE.ConeGeometry(7.5, 24, 10), materials.arcadia_gold);
     spireTip.position.set(sx, sg + 102, sz);
+    spireTip.castShadow = true;
     group.add(spireTip);
     const fifthGate = new THREE.Mesh(new THREE.TorusGeometry(8.5, 1.1, 10, 32), glowCyan);
     fifthGate.position.set(sx, sg + 10, sz + 14);

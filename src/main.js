@@ -9,6 +9,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 import {
   ACTIONS,
@@ -55,6 +56,13 @@ import { createMenusAndHud } from './ui/menus_hud.js';
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
 const SCRATCH_ECHO = new THREE.Vector3();
 const SCRATCH_INTERACT = new THREE.Vector3();
+// Module-scope scratch vectors for texel-snapped directional shadow following.
+const SHADOW_WORLD_UP = new THREE.Vector3(0, 1, 0);
+const SHADOW_RIGHT = new THREE.Vector3();
+const SHADOW_UP = new THREE.Vector3();
+const SHADOW_TARGET = new THREE.Vector3();
+const SHADOW_FRUSTUM_HALF = 55;
+const SHADOW_LIGHT_DISTANCE = 420;
 const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
 // Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
@@ -516,8 +524,8 @@ export class Engine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // ACES filmic tone mapping + sRGB conversion happen inside the final LUT pass.
     this.renderer.toneMapping = THREE.NoToneMapping;
-    this.renderer.shadowMap.enabled = this.preset.shadows;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     // Manual reset once per rendered frame so profiler counts reflection + composer passes.
     this.renderer.info.autoReset = false;
 
@@ -536,7 +544,20 @@ export class Engine {
     this.camera.position.set(-1186, 42, -356);
   }
 
+  _shadowMapSize() {
+    return this.preset.shadows ? Math.min(this.preset.shadowMapSize, 2048) : 512;
+  }
+
   _initScene() {
+    // Procedural IBL baked once at startup; generator + temp scene are disposed.
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new RoomEnvironment();
+    this.envRenderTarget = pmremGenerator.fromScene(envScene, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.55;
+    envScene.dispose();
+    pmremGenerator.dispose();
+
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
     const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 1.35);
@@ -544,17 +565,21 @@ export class Engine {
     this.hemiLight = hemi;
 
     const key = new THREE.DirectionalLight(0xe2b57a, 1.05);
-    key.position.copy(sunDir).multiplyScalar(420);
+    key.position.copy(sunDir).multiplyScalar(SHADOW_LIGHT_DISTANCE);
+    key.target.position.set(this.player.pos.x, this.player.feetY, this.player.pos.z);
+    key.position.add(key.target.position);
     key.castShadow = this.preset.shadows;
-    key.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
+    const shadowSize = this._shadowMapSize();
+    key.shadow.mapSize.set(shadowSize, shadowSize);
     key.shadow.camera.near = 1;
     key.shadow.camera.far = 950;
-    key.shadow.camera.left = -150;
-    key.shadow.camera.right = 150;
-    key.shadow.camera.top = 150;
-    key.shadow.camera.bottom = -150;
-    key.shadow.bias = -0.0006;
-    key.shadow.normalBias = 0.04;
+    key.shadow.camera.left = -SHADOW_FRUSTUM_HALF;
+    key.shadow.camera.right = SHADOW_FRUSTUM_HALF;
+    key.shadow.camera.top = SHADOW_FRUSTUM_HALF;
+    key.shadow.camera.bottom = -SHADOW_FRUSTUM_HALF;
+    key.shadow.camera.updateProjectionMatrix();
+    key.shadow.bias = -0.0005;
+    key.shadow.normalBias = 0.03;
     this.scene.add(key);
     this.scene.add(key.target);
     this.keyLight = key;
@@ -814,9 +839,10 @@ export class Engine {
     this.presetName = name;
     this.preset = getPreset(name);
 
-    this.renderer.shadowMap.enabled = this.preset.shadows;
+    this.renderer.shadowMap.enabled = true;
     this.keyLight.castShadow = this.preset.shadows;
-    this.keyLight.shadow.mapSize.set(this.preset.shadowMapSize, this.preset.shadowMapSize);
+    const shadowSize = this._shadowMapSize();
+    this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     if (this.keyLight.shadow.map) {
       this.keyLight.shadow.map.dispose();
       this.keyLight.shadow.map = null;
@@ -1129,11 +1155,26 @@ export class Engine {
 
   updateShadowFrustum() {
     const p = this.player.pos;
-    this.keyLight.target.position.set(p.x, 0, p.z);
-    this.keyLight.position.copy(this.shared.uSunDir.value).multiplyScalar(420).add(this.keyLight.target.position);
+    const sunDir = this.shared.uSunDir.value;
+    // Snap the shadow camera target in light-space to exact shadow-map texels
+    // so the ±55m frustum follows Nader without shimmering shadow edges.
+    const texelSize = (SHADOW_FRUSTUM_HALF * 2) / this.keyLight.shadow.mapSize.x;
+    SHADOW_RIGHT.copy(SHADOW_WORLD_UP).cross(sunDir);
+    if (SHADOW_RIGHT.lengthSq() < 1e-6) SHADOW_RIGHT.set(1, 0, 0);
+    else SHADOW_RIGHT.normalize();
+    SHADOW_UP.copy(sunDir).cross(SHADOW_RIGHT).normalize();
+    const baseY = Number.isFinite(this.player.feetY) ? this.player.feetY : p.y;
+    SHADOW_TARGET.set(p.x, baseY, p.z);
+    const projR = SHADOW_TARGET.dot(SHADOW_RIGHT);
+    const projU = SHADOW_TARGET.dot(SHADOW_UP);
+    SHADOW_TARGET
+      .addScaledVector(SHADOW_RIGHT, Math.round(projR / texelSize) * texelSize - projR)
+      .addScaledVector(SHADOW_UP, Math.round(projU / texelSize) * texelSize - projU);
+    this.keyLight.target.position.copy(SHADOW_TARGET);
+    this.keyLight.position.copy(sunDir).multiplyScalar(SHADOW_LIGHT_DISTANCE).add(SHADOW_TARGET);
     this.keyLight.target.updateMatrixWorld();
+    this.keyLight.updateMatrixWorld();
     if (this.playerFillLight) {
-      const baseY = Number.isFinite(this.player.feetY) ? this.player.feetY : p.y;
       this.playerFillLight.position.set(p.x, baseY + 2.15, p.z);
     }
   }
@@ -1271,6 +1312,10 @@ export class Engine {
     this.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
 
     this.disposeComposer();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
     if (this.combat) this.combat.dispose();
     if (this.wayfinding) this.wayfinding.dispose();
     if (this.ai) this.ai.dispose();

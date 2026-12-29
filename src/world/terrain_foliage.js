@@ -494,6 +494,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   const horizonMesh = new THREE.Mesh(horizonGeo, horizonMaterial);
   horizonMesh.name = 'KBS_DistantHorizonTerrain';
   horizonMesh.position.set(0, 0, 0);
+  horizonMesh.receiveShadow = true;
   group.add(horizonMesh);
 
   function updateHorizonBounds(camX, camZ) {
@@ -783,6 +784,10 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       const canopies = new THREE.InstancedMesh(treeGeos[type].canopy, canopyMaterials[type], treeTransforms.length);
       trunks.name = `trunks_${chunk.cx}_${chunk.cz}`;
       canopies.name = `canopies_${chunk.cx}_${chunk.cz}`;
+      trunks.castShadow = true;
+      trunks.receiveShadow = true;
+      canopies.castShadow = true;
+      canopies.receiveShadow = true;
       for (let i = 0; i < treeTransforms.length; i++) {
         trunks.setMatrixAt(i, treeTransforms[i]);
         canopies.setMatrixAt(i, treeTransforms[i]);
