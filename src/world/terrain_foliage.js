@@ -360,8 +360,10 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   group.add(skyDome);
 
   const terrainMaterial = createTerrainMaterial(shared);
-  const LOD_SEGMENTS = [8, 16, 28, 44];
+  // Power-of-two neighbor ratios (8/16/32/64) with exact snapped perimeters.
+  const LOD_SEGMENTS = [8, 16, 32, 64];
   const chunks = new Map();
+  const chunkReady = new Uint8Array(WORLD.chunksPerAxis * WORLD.chunksPerAxis);
   let currentMaxLod = clamp(preset.terrainLOD, 0, 3);
   const streamRadius = WORLD.streamingRadiusChunks;
 
@@ -379,12 +381,19 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const pos = geo.attributes.position;
     const norm = geo.attributes.normal;
     const biomes = new Float32Array(pos.count * 4);
+    const half = size * 0.5;
     for (let i = 0; i < pos.count; i++) {
       // rotateX(-PI/2) maps local +y to world -z, leaving X/Z as local offsets.
       // Bake world X/Z into the vertices once; the mesh stays at origin so
       // terrain, foliage instances, landmarks and the player share heightAt(wx, wz).
-      const wx = centerX + pos.getX(i);
-      const wz = centerZ + pos.getZ(i);
+      // Snap perimeter & quantize to 1/1024m so shared edges across chunks and
+      // LOD levels are bit-identical before height/normal/biome sampling.
+      let lx = pos.getX(i);
+      let lz = pos.getZ(i);
+      if (Math.abs(Math.abs(lx) - half) < 1e-3) lx = lx < 0 ? -half : half;
+      if (Math.abs(Math.abs(lz) - half) < 1e-3) lz = lz < 0 ? -half : half;
+      const wx = Math.round((centerX + lx) * 1024) / 1024;
+      const wz = Math.round((centerZ + lz) * 1024) / 1024;
       pos.setXYZ(i, wx, heightAt(wx, wz) + yOffset, wz);
       const n = normalAt(wx, wz);
       norm.setXYZ(i, n.x, n.y, n.z);
@@ -471,14 +480,71 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     return buildTerrainGrid(center.x, center.z, WORLD.chunkSize, segments, 0, true);
   }
 
-  // One low-res mesh spanning the whole 4km world sits 1.2m below the exact
-  // heightfield, supporting distant trees & landmarks beyond streamRadius
-  // without conflicting with the higher-detail streamed chunk surfaces.
-  const horizonGeo = buildTerrainGrid(0, 0, WORLD.size, 96, -1.2);
-  const horizonMesh = new THREE.Mesh(horizonGeo, terrainMaterial);
+  // Distant horizon mesh spanning the whole 4km world. Its interior is discarded
+  // ONLY inside a rectangle verified to be 100% built & visible streamed chunks,
+  // so it never pokes through LOD chords, causes moire seams, or leaves sky holes
+  // while chunk streaming is budget-limited. Sits 1.5m low so distant landmark
+  // plinths on flat pads still meet solid ground.
+  const horizonBounds = new THREE.Vector4(0, 0, -1, -1);
+  const horizonMaterial = createTerrainMaterial(shared, { horizonClip: true, bounds: horizonBounds });
+  horizonMaterial.polygonOffset = true;
+  horizonMaterial.polygonOffsetFactor = 1;
+  horizonMaterial.polygonOffsetUnits = 2;
+  const horizonGeo = buildTerrainGrid(0, 0, WORLD.size, 192, -1.5);
+  const horizonMesh = new THREE.Mesh(horizonGeo, horizonMaterial);
   horizonMesh.name = 'KBS_DistantHorizonTerrain';
   horizonMesh.position.set(0, 0, 0);
   group.add(horizonMesh);
+
+  function updateHorizonBounds(camX, camZ) {
+    const camCx = clamp(Math.floor((camX + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
+    const camCz = clamp(Math.floor((camZ + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
+    const axisMax = WORLD.chunksPerAxis - 1;
+    if (!chunkReady[camCz * WORLD.chunksPerAxis + camCx]) {
+      horizonBounds.set(0, 0, -1, -1);
+      return;
+    }
+    let x0 = camCx, x1 = camCx, z0 = camCz, z1 = camCz;
+    let grew = true;
+    while (grew) {
+      grew = false;
+      if (x0 > 0) {
+        let ok = true;
+        for (let z = z0; z <= z1; z++) {
+          if (!chunkReady[z * WORLD.chunksPerAxis + (x0 - 1)]) { ok = false; break; }
+        }
+        if (ok) { x0--; grew = true; }
+      }
+      if (x1 < axisMax) {
+        let ok = true;
+        for (let z = z0; z <= z1; z++) {
+          if (!chunkReady[z * WORLD.chunksPerAxis + (x1 + 1)]) { ok = false; break; }
+        }
+        if (ok) { x1++; grew = true; }
+      }
+      if (z0 > 0) {
+        let ok = true;
+        for (let x = x0; x <= x1; x++) {
+          if (!chunkReady[(z0 - 1) * WORLD.chunksPerAxis + x]) { ok = false; break; }
+        }
+        if (ok) { z0--; grew = true; }
+      }
+      if (z1 < axisMax) {
+        let ok = true;
+        for (let x = x0; x <= x1; x++) {
+          if (!chunkReady[(z1 + 1) * WORLD.chunksPerAxis + x]) { ok = false; break; }
+        }
+        if (ok) { z1++; grew = true; }
+      }
+    }
+    // 1m inward overlap keeps the horizon just under outer chunk edges without
+    // exposing hairline cracks, while skirts hide any vertical step.
+    const minX = -WORLD.halfSize + x0 * WORLD.chunkSize + 1.0;
+    const maxX = -WORLD.halfSize + (x1 + 1) * WORLD.chunkSize - 1.0;
+    const minZ = -WORLD.halfSize + z0 * WORLD.chunkSize + 1.0;
+    const maxZ = -WORLD.halfSize + (z1 + 1) * WORLD.chunkSize - 1.0;
+    horizonBounds.set(minX, minZ, maxX, maxZ);
+  }
 
   function rebuildChunk(chunk, lod) {
     if (chunk.mesh) {
@@ -494,7 +560,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     chunk.mesh.geometry = buildChunkGeometry(chunk.cx, chunk.cz, LOD_SEGMENTS[lod]);
     // Vertices are already in world coordinates; never add the chunk center twice.
     chunk.mesh.position.set(0, 0, 0);
+    chunk.mesh.visible = true;
     chunk.lod = lod;
+    chunkReady[chunk.cz * WORLD.chunksPerAxis + chunk.cx] = 1;
   }
 
   function desiredLod(cx, cz, camCx, camCz) {
@@ -821,6 +889,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
         await yieldFrame();
       }
     }
+    updateHorizonBounds(startX, startZ);
     onProgress(1.0);
   }
 
@@ -881,6 +950,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
         const key = `${cx},${cz}`;
         let chunk = chunks.get(key);
         if (!inRange) {
+          chunkReady[cz * WORLD.chunksPerAxis + cx] = 0;
           if (chunk && chunk.mesh && chunk.mesh.visible) {
             chunk.mesh.visible = false;
             if (chunk.grass) chunk.grass.visible = false;
@@ -903,12 +973,14 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
           rebuildChunk(chunk, lod);
           rebuildBudget--;
         }
+        chunkReady[cz * WORLD.chunksPerAxis + cx] = 1;
         if (chunk.mesh) chunk.mesh.visible = true;
         if (chunk.grass) chunk.grass.visible = true;
         if (chunk.trunks) chunk.trunks.visible = true;
         if (chunk.canopies) chunk.canopies.visible = true;
       }
     }
+    updateHorizonBounds(camera.position.x, camera.position.z);
   }
 
   function applyPreset(nextPreset) {
@@ -964,6 +1036,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       pool.material.dispose();
     }
     terrainMaterial.dispose();
+    horizonMaterial.dispose();
     heightMapTexture.dispose();
     fallbackReflection.dispose();
     if (reflectionTarget) reflectionTarget.dispose();

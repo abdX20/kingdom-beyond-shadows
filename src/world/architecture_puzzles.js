@@ -10,6 +10,30 @@ import { PRNG, clamp } from '../core/math_noise.js';
 import { t } from '../data/locale_ar.js';
 import { createEchoBridgeMaterial, createVolumetricConeMaterial } from '../core/shaders_echo_fx.js';
 import { HEART_OF_LIGHT_POS } from '../core/shaders_world.js';
+import { getArchMaterials, getArchMaterialSet } from '../core/textures_architecture.js';
+
+// World-scale box UVs (BoxGeometry has 4 verts per face in +X,-X,+Y,-Y,+Z,-Z order).
+// Long horizontal beams rotate UVs 90 deg so vertical plank/grain lines follow length.
+function scaleBoxUVs(geo, w, h, d, tileMeters = 3.2) {
+  const uv = geo.attributes.uv;
+  if (!uv) return geo;
+  const faceW = [d, d, w, w, w, w];
+  const faceH = [h, h, d, d, h, h];
+  for (let f = 0; f < 6; f++) {
+    const fw = faceW[f], fh = faceH[f];
+    const swap = fw > fh * 2.2;
+    const su = (swap ? fh : fw) / tileMeters;
+    const sv = (swap ? fw : fh) / tileMeters;
+    for (let k = 0; k < 4; k++) {
+      const i = f * 4 + k;
+      const u = uv.getX(i), v = uv.getY(i);
+      if (swap) uv.setXY(i, v * su, u * sv);
+      else uv.setXY(i, u * su, v * sv);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
 
 function makeGlowMaterial(color, intensity = 2.0, metalness = 0.2) {
   return new THREE.MeshStandardMaterial({
@@ -41,6 +65,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   const echoBridges = [];
   const animated = [];
   const dynamicLights = [];
+  const arch = getArchMaterials();
+  const ARCH_SET = getArchMaterialSet();
 
   const glowCyan = makeGlowMaterial(0x7fe6ff, 2.4);
   const glowGold = makeGlowMaterial(0xf2d79f, 2.1, 0.7);
@@ -144,7 +170,25 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
   // Geometry helper: box with optional horizontal rotation & collider.
   function box(x, y, z, w, h, d, mat, options = {}) {
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const tileMeters = options.tileMeters || (ARCH_SET.has(mat) ? 3.2 : 0);
+    if (tileMeters > 0) {
+      scaleBoxUVs(geo, w, h, d, tileMeters);
+      if (options.roofUV) {
+        // On top/bottom faces V must run down the slope (local X) for thatch/shingles.
+        const uv = geo.attributes.uv;
+        const su = d / tileMeters, sv = w / tileMeters;
+        for (let f = 2; f <= 3; f++) {
+          const o = f * 4;
+          uv.setXY(o, 0, sv);
+          uv.setXY(o + 1, su, sv);
+          uv.setXY(o + 2, 0, 0);
+          uv.setXY(o + 3, su, 0);
+        }
+        uv.needsUpdate = true;
+      }
+    }
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z);
     if (options.rotY) mesh.rotation.y = options.rotY;
     if (options.rotX) mesh.rotation.x = options.rotX;
@@ -192,8 +236,292 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   function gableRoof(x, baseY, z, w, h, d, mat) {
     const slope = Math.hypot(w * 0.5, h);
     const angle = Math.atan2(h, w * 0.5);
-    box(x - w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: angle, collide: false });
-    box(x + w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: -angle, collide: false });
+    box(x - w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: angle, collide: false, roofUV: true, tileMeters: 2.6 });
+    box(x + w * 0.25, baseY + h * 0.5, z, slope, 0.32, d, mat, { rotZ: -angle, collide: false, roofUV: true, tileMeters: 2.6 });
+    // Ridge cap beam & eave fascia boards give every gable a crisp timber silhouette.
+    box(x, baseY + h + 0.10, z, 0.44, 0.26, d + 0.36, arch.woodDark, { collide: false, tileMeters: 2.2 });
+    box(x - w * 0.5, baseY + 0.02, z, 0.18, 0.28, d + 0.22, arch.woodTrim, { collide: false });
+    box(x + w * 0.5, baseY + 0.02, z, 0.18, 0.28, d + 0.22, arch.woodTrim, { collide: false });
+  }
+
+  // -------------------------------------------------------------------------
+  // Architectural detail helpers: fresh geometries, no colliders, local groups
+  // -------------------------------------------------------------------------
+  function localBox(parent, x, y, z, w, h, d, mat, opts = {}) {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    scaleBoxUVs(geo, w, h, d, opts.tileMeters || 3.2);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    if (opts.rotX) mesh.rotation.x = opts.rotX;
+    if (opts.rotY) mesh.rotation.y = opts.rotY;
+    if (opts.rotZ) mesh.rotation.z = opts.rotZ;
+    mesh.castShadow = opts.castShadow !== false;
+    mesh.receiveShadow = opts.receiveShadow !== false;
+    parent.add(mesh);
+    return mesh;
+  }
+
+  // Planked timber door with iron straps/ring, jambs, lintel & stone threshold.
+  // Local +Z faces outward from the wall; yBase is floor/plinth top.
+  function addDoorway(x, yBase, z, rotY, width = 1.7, height = 2.7, opts = {}) {
+    const g = new THREE.Group();
+    g.position.set(x, yBase, z);
+    g.rotation.y = rotY;
+    group.add(g);
+    const frameMat = opts.stoneFrame ? arch.stone : arch.woodTrim;
+
+    localBox(g, 0, height * 0.5, -0.02, width + 0.08, height + 0.04, 0.1, arch.recess,
+      { castShadow: false, receiveShadow: false });
+    localBox(g, 0, height * 0.5 + 0.02, 0.0, width, height, 0.1, arch.planks, { tileMeters: 2.3 });
+    for (const fy of [0.2, 0.5, 0.8]) {
+      localBox(g, 0, height * fy, 0.06, width - 0.14, 0.085, 0.03, arch.darkIron, { castShadow: false });
+    }
+    // Ring handle + boss plate.
+    localBox(g, width * 0.3, height * 0.46, 0.068, 0.09, 0.09, 0.03, arch.darkIron, { castShadow: false });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.016, 6, 14), arch.darkIron);
+    ring.position.set(width * 0.3, height * 0.43, 0.095);
+    ring.castShadow = false;
+    g.add(ring);
+
+    // Jambs, lintel and projecting stone doorstep (no collider: never snags player).
+    localBox(g, -(width * 0.5 + 0.1), height * 0.5, 0.05, 0.2, height + 0.06, 0.22, frameMat);
+    localBox(g, width * 0.5 + 0.1, height * 0.5, 0.05, 0.2, height + 0.06, 0.22, frameMat);
+    localBox(g, 0, height + 0.12, 0.08, width + 0.72, 0.24, 0.3, frameMat);
+    localBox(g, 0, -0.075, 0.28, width + 0.62, 0.18, 0.64, arch.stone, { castShadow: false });
+    if (opts.stepDrop && opts.stepDrop > 0.15) {
+      const drop = opts.stepDrop;
+      for (let s = 1; s <= 2; s++) {
+        const topY = 0.015 - (drop * s) / 3;
+        const h = drop + 0.3;
+        localBox(g, 0, topY - h * 0.5, 0.35 + s * 0.42, width + 0.5 + s * 0.16, h, 0.56, arch.stone,
+          { castShadow: false });
+      }
+    }
+
+    if (opts.transom) {
+      localBox(g, 0, height + 0.44, 0.02, width * 0.72 + 0.14, 0.42, 0.08, arch.woodTrim);
+      localBox(g, 0, height + 0.44, 0.06, width * 0.72, 0.3, 0.03, arch.lanternGlass,
+        { castShadow: false, receiveShadow: false });
+      localBox(g, 0, height + 0.44, 0.08, 0.05, 0.3, 0.04, arch.woodTrim, { castShadow: false });
+    }
+    return g;
+  }
+
+  // Mullioned 4-pane warm amber window with open timber shutters (never a solid glow slab).
+  // yCenter is window center; local +Z faces outward.
+  function addWindow(x, yCenter, z, rotY, w = 1.4, h = 1.25, opts = {}) {
+    const g = new THREE.Group();
+    g.position.set(x, yCenter, z);
+    g.rotation.y = rotY;
+    group.add(g);
+    const frameMat = opts.stoneFrame ? arch.stone : arch.woodTrim;
+    const mullionMat = opts.ironMullions ? arch.darkIron : arch.woodTrim;
+
+    localBox(g, 0, 0, -0.005, w + 0.04, h + 0.04, 0.04, arch.recess,
+      { castShadow: false, receiveShadow: false });
+
+    // 4 separate glass panes separated by mullions so crossbars read dark.
+    const pw = (w - 0.06) * 0.5;
+    const ph = (h - 0.06) * 0.5;
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        localBox(g, sx * (0.03 + pw * 0.5), sy * (0.03 + ph * 0.5), 0.03, pw, ph, 0.03, arch.lanternGlass,
+          { castShadow: false, receiveShadow: false });
+      }
+    }
+    localBox(g, 0, 0, 0.06, 0.06, h, 0.06, mullionMat, { castShadow: false });
+    localBox(g, 0, 0, 0.06, w, 0.06, 0.06, mullionMat, { castShadow: false });
+
+    // Frame jambs, header, protruding sill.
+    localBox(g, -(w * 0.5 + 0.06), 0, 0.04, 0.12, h + 0.24, 0.16, frameMat);
+    localBox(g, w * 0.5 + 0.06, 0, 0.04, 0.12, h + 0.24, 0.16, frameMat);
+    localBox(g, 0, h * 0.5 + 0.065, 0.045, w + 0.36, 0.13, 0.18, frameMat);
+    localBox(g, 0, -h * 0.5 - 0.055, 0.09, w + 0.44, 0.11, 0.3, opts.stoneFrame ? arch.stone : arch.woodTrim,
+      { castShadow: false });
+
+    if (opts.shutters !== false) {
+      const panelW = w * 0.46;
+      const panelH = h + 0.06;
+      const pivotL = new THREE.Group();
+      pivotL.position.set(-(w * 0.5 + 0.13), 0, 0.09);
+      pivotL.rotation.y = -2.82;
+      g.add(pivotL);
+      localBox(pivotL, panelW * 0.5, 0, 0, panelW, panelH, 0.045, arch.woodDark, { tileMeters: 1.6 });
+
+      const pivotR = new THREE.Group();
+      pivotR.position.set(w * 0.5 + 0.13, 0, 0.09);
+      pivotR.rotation.y = 2.82;
+      g.add(pivotR);
+      localBox(pivotR, -panelW * 0.5, 0, 0, panelW, panelH, 0.045, arch.woodDark, { tileMeters: 1.6 });
+    }
+    return g;
+  }
+
+  // Wrought-iron hanging lantern on a wall arm. Local +Z points away from wall.
+  function addHangingLantern(x, y, z, rotY, opts = {}) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = rotY;
+    group.add(g);
+
+    localBox(g, 0, 0, 0.02, 0.18, 0.34, 0.04, arch.darkIron, { castShadow: false });
+    localBox(g, 0, 0.08, 0.32, 0.045, 0.045, 0.64, arch.darkIron, { castShadow: false });
+    localBox(g, 0, -0.01, 0.29, 0.03, 0.46, 0.03, arch.darkIron,
+      { rotX: Math.atan2(0.42, 0.18), castShadow: false });
+    localBox(g, 0, -0.07, 0.58, 0.025, 0.3, 0.025, arch.darkIron, { castShadow: false });
+
+    // Stepped iron cap & base with amber glass core & corner cage bars.
+    localBox(g, 0, -0.22, 0.58, 0.24, 0.045, 0.24, arch.darkIron, { castShadow: false });
+    localBox(g, 0, -0.185, 0.58, 0.17, 0.03, 0.17, arch.darkIron, { castShadow: false });
+    localBox(g, 0, -0.58, 0.58, 0.22, 0.05, 0.22, arch.darkIron, { castShadow: false });
+    localBox(g, 0, -0.4, 0.58, 0.15, 0.3, 0.15, arch.lanternGlass,
+      { castShadow: false, receiveShadow: false });
+    for (const cx of [-0.078, 0.078]) {
+      for (const cz of [-0.078, 0.078]) {
+        localBox(g, cx, -0.4, 0.58 + cz, 0.022, 0.3, 0.022, arch.darkIron, { castShadow: false });
+      }
+    }
+
+    if (opts.light) {
+      const s = Math.sin(rotY), c = Math.cos(rotY);
+      addPointLight(x + s * 0.78, y - 0.4, z + c * 0.78, 0xffb066, opts.intensity || 4.0, opts.distance || 10);
+    }
+    return g;
+  }
+
+  // Corner posts + bottom & top belt plates on all 4 walls of a timber building.
+  function addTimberFraming(x, yBase, z, w, h, d, mat = arch.woodDark, midY = 0) {
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        box(x + sx * w * 0.5, yBase + h * 0.5, z + sz * d * 0.5, 0.26, h, 0.26, mat,
+          { collide: false, tileMeters: 2.4 });
+      }
+    }
+    // Back bottom sill only on rear; front uses the projecting stone doorstep.
+    box(x, yBase + 0.08, z - (d * 0.5 + 0.03), w + 0.26, 0.16, 0.16, arch.woodTrim, { collide: false });
+    for (const sz of [-1, 1]) {
+      box(x, yBase + h - 0.11, z + sz * (d * 0.5 + 0.03), w + 0.3, 0.22, 0.18, mat,
+        { collide: false, tileMeters: 2.4 });
+    }
+    for (const sx of [-1, 1]) {
+      box(x + sx * (w * 0.5 + 0.03), yBase + 0.08, z, 0.16, 0.16, d + 0.26, arch.woodTrim,
+        { rotY: Math.PI * 0.5, collide: false });
+      box(x + sx * (w * 0.5 + 0.03), yBase + h - 0.11, z, 0.18, 0.22, d + 0.3, mat,
+        { rotY: Math.PI * 0.5, collide: false, tileMeters: 2.4 });
+    }
+    if (midY > 0) {
+      for (const sz of [-1, 1]) {
+        box(x, yBase + midY, z + sz * (d * 0.5 + 0.03), w + 0.26, 0.16, 0.16, mat,
+          { collide: false, tileMeters: 2.4 });
+      }
+      for (const sx of [-1, 1]) {
+        box(x + sx * (w * 0.5 + 0.03), yBase + midY, z, 0.16, 0.16, d + 0.26, mat,
+          { rotY: Math.PI * 0.5, collide: false, tileMeters: 2.4 });
+      }
+    }
+  }
+
+  // Directional village timber signpost with arrow boards.
+  function addSignpost(x, z, opts = {}) {
+    const y = terrain.heightAt(x, z);
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = opts.rotY || 0;
+    group.add(g);
+
+    localBox(g, 0, 0.15, 0, 0.5, 0.3, 0.5, arch.stone, { castShadow: false });
+    localBox(g, 0, 1.65, 0, 0.22, 3.3, 0.22, arch.woodDark, { tileMeters: 2.0 });
+    localBox(g, 0, 3.32, 0, 0.28, 0.1, 0.28, arch.woodTrim);
+
+    const boards = opts.boards || [
+      { y: 2.92, yaw: 0.75, dir: 1 },
+      { y: 2.54, yaw: -1.15, dir: 1 },
+      { y: 2.16, yaw: 2.65, dir: 1 }
+    ];
+    for (let i = 0; i < boards.length; i++) {
+      const b = boards[i];
+      const bg = new THREE.Group();
+      bg.position.set(0, b.y, 0);
+      bg.rotation.y = b.yaw;
+      g.add(bg);
+      const dir = b.dir || 1;
+      localBox(bg, dir * 0.52, 0, 0.13, 1.15, 0.22, 0.055, arch.planks, { tileMeters: 1.6 });
+      localBox(bg, dir * 1.13, 0, 0.13, 0.1, 0.26, 0.06, arch.woodTrim);
+      localBox(bg, 0, 0, 0.16, 0.06, 0.06, 0.03, arch.darkIron, { castShadow: false });
+    }
+    return g;
+  }
+
+  // Single merged ground-hugging dirt path mesh for all village routes.
+  function addVillagePaths(routes) {
+    const positions = [];
+    const uvs = [];
+    const indices = [];
+    let vOffset = 0;
+    for (let r = 0; r < routes.length; r++) {
+      const route = routes[r];
+      const raw = route.points;
+      const halfW = (route.width || 2.6) * 0.5;
+      const cum = [0];
+      for (let i = 1; i < raw.length; i++) {
+        cum.push(cum[i - 1] + Math.hypot(raw[i][0] - raw[i - 1][0], raw[i][1] - raw[i - 1][1]));
+      }
+      const total = cum[cum.length - 1];
+      if (total < 0.5) continue;
+      const steps = Math.max(2, Math.ceil(total / 2.2));
+      const centers = [];
+      let seg = 0;
+      for (let s = 0; s <= steps; s++) {
+        const target = (s / steps) * total;
+        while (seg < raw.length - 2 && cum[seg + 1] < target) seg++;
+        const segLen = cum[seg + 1] - cum[seg] || 1;
+        const t = clamp((target - cum[seg]) / segLen, 0, 1);
+        centers.push([
+          raw[seg][0] + (raw[seg + 1][0] - raw[seg][0]) * t,
+          raw[seg][1] + (raw[seg + 1][1] - raw[seg][1]) * t
+        ]);
+      }
+      const baseIndex = vOffset;
+      const lift = 0.055 + r * 0.004;
+      for (let s = 0; s <= steps; s++) {
+        const prev = centers[Math.max(0, s - 1)];
+        const next = centers[Math.min(steps, s + 1)];
+        let tx = next[0] - prev[0], tz = next[1] - prev[1];
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl; tz /= tl;
+        const px = -tz, pz = tx;
+        const cx = centers[s][0], cz = centers[s][1];
+        const v = ((s / steps) * total) / 3.2;
+        const wL = halfW + Math.sin(s * 1.7 + r) * 0.14;
+        const wR = halfW + Math.cos(s * 1.3 + r) * 0.14;
+        const lx = cx + px * wL, lz = cz + pz * wL;
+        const rx = cx - px * wR, rz = cz - pz * wR;
+        positions.push(lx, terrain.heightAt(lx, lz) + lift, lz);
+        positions.push(cx, terrain.heightAt(cx, cz) + lift, cz);
+        positions.push(rx, terrain.heightAt(rx, rz) + lift, rz);
+        const uSpan = (wL + wR) / 3.2;
+        uvs.push(0, v, uSpan * (wL / (wL + wR)), v, uSpan, v);
+        if (s < steps) {
+          const a = baseIndex + s * 3;
+          indices.push(a, a + 3, a + 1, a + 1, a + 3, a + 4);
+          indices.push(a + 1, a + 4, a + 2, a + 2, a + 4, a + 5);
+        }
+      }
+      vOffset += (steps + 1) * 3;
+    }
+    if (positions.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, arch.path);
+    mesh.name = 'KBS_VillageDirtPaths';
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    return mesh;
   }
 
   // -------------------------------------------------------------------------
@@ -265,21 +593,25 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
     // Nader's cottage: stone plinth, timber walls, thatched gable roof, hearth.
     const nx = -1180, nz = -350, ng = terrain.heightAt(nx, nz);
-    box(nx, ng + 0.45, nz, 10.5, 0.9, 8.5, materials.elora_monolith);
-    box(nx, ng + 2.7, nz, 10, 3.7, 8, materials.elora_timber);
-    box(nx + 2.6, ng + 1.9, nz + 4.05, 1.6, 2.6, 0.18, materials.elora_timber, { collide: false });
-    gableRoof(nx, ng + 4.5, nz, 11.6, 3.3, 9.2, materials.elora_thatch);
-    box(nx - 3.2, ng + 5.8, nz - 2.2, 1.1, 3.4, 1.1, materials.elora_monolith, { collide: false });
-    box(nx - 3.2, ng + 2.4, nz + 4.1, 1.4, 1.2, 0.12, glowAmber, { collide: false });
-    addPointLight(nx - 3.2, ng + 2.5, nz + 4.5, 0xffaa55, 10, 14);
+    box(nx, ng + 0.45, nz, 10.5, 0.9, 8.5, arch.stone);
+    box(nx, ng + 2.7, nz, 10, 3.7, 8, arch.planks);
+    gableRoof(nx, ng + 4.5, nz, 11.6, 3.3, 9.2, arch.thatch);
+    box(nx - 3.2, ng + 5.8, nz - 2.2, 1.1, 3.4, 1.1, arch.stone, { collide: false });
+    box(nx - 3.2, ng + 7.56, nz - 2.2, 1.42, 0.24, 1.42, arch.stone, { collide: false });
+    addTimberFraming(nx, ng + 0.85, nz, 10, 3.7, 8);
+    addDoorway(nx + 2.6, ng + 0.9, nz + 4.01, 0, 1.6, 2.6, { stepDrop: 0.9 });
+    addWindow(nx - 3.2, ng + 2.5, nz + 4.01, 0, 1.4, 1.2);
+    addWindow(nx + 5.01, ng + 2.5, nz - 0.4, Math.PI * 0.5, 1.3, 1.15);
+    addWindow(nx - 5.01, ng + 2.5, nz - 0.4, -Math.PI * 0.5, 1.3, 1.15);
+    addHangingLantern(nx + 4.25, ng + 3.25, nz + 4.01, 0, { light: true, intensity: 4.2, distance: 10 });
     addInteractable('nader_cottage', 'hud_examine', nx + 2.6, ng + 1.6, nz + 4.3, 3.2,
       () => ({ type: 'story', id: 'SCENE_01_ASH_VILLAGE' }));
 
     // Rayan's cluttered invention workshop: steam pipes & clockwork contraptions.
     const rx = -1265, rz = -305, rg = terrain.heightAt(rx, rz);
-    box(rx, rg + 0.4, rz, 11.5, 0.8, 9.5, materials.elora_monolith);
-    box(rx, rg + 2.9, rz, 11, 4.2, 9, materials.elora_timber);
-    gableRoof(rx, rg + 5.0, rz, 12.2, 2.8, 10, materials.elora_thatch);
+    box(rx, rg + 0.4, rz, 11.5, 0.8, 9.5, arch.stone);
+    box(rx, rg + 2.9, rz, 11, 4.2, 9, arch.planks);
+    gableRoof(rx, rg + 5.0, rz, 12.2, 2.8, 10, arch.thatch);
     cylinder(rx - 4.5, rg + 4.6, rz - 3.2, 0.35, 0.35, 6.4, materials.lantern_brass);
     const pipe = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.18, 8, 20, Math.PI), materials.lantern_brass);
     pipe.position.set(rx - 3.2, rg + 4.4, rz - 3.2);
@@ -294,26 +626,37 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       group.add(tooth);
     }
     animated.push((time) => { gear.rotation.z = time * 0.8; });
-    box(rx + 1.2, rg + 1.7, rz + 4.7, 1.5, 2.4, 0.18, glowAmber, { collide: false });
-    addPointLight(rx, rg + 3.2, rz + 5.2, 0xffb45e, 13, 16);
+    addTimberFraming(rx, rg + 0.8, rz, 11, 4.2, 9);
+    addDoorway(rx + 1.0, rg + 0.8, rz + 4.51, 0, 1.5, 2.5, { stepDrop: 0.8 });
+    addWindow(rx - 2.9, rg + 2.5, rz + 4.51, 0, 1.3, 1.1);
+    addWindow(rx - 5.51, rg + 2.6, rz + 1.2, -Math.PI * 0.5, 1.2, 1.1);
+    addHangingLantern(rx - 0.83, rg + 3.25, rz + 4.51, 0, { light: true, intensity: 4.0, distance: 11 });
     addInteractable('rayan_workshop', 'hud_talk', rx + 1.2, rg + 1.6, rz + 5.2, 3.4,
       () => ({ type: 'npc', id: 'char_rayan' }));
 
     // Abu Salim's Tavern — native RTL Arabic sign حانة أبي سليم via t().
     const tx = -1148, tz = -262, tg = terrain.heightAt(tx, tz);
-    box(tx, tg + 0.5, tz, 14, 1.0, 10, materials.elora_monolith);
-    box(tx, tg + 3.3, tz, 13.5, 4.6, 9.5, materials.elora_timber);
-    gableRoof(tx, tg + 5.6, tz, 15, 3.6, 10.8, materials.elora_thatch);
-    box(tx - 4.5, tg + 5.3, tz + 5.2, 0.35, 4.4, 0.35, materials.elora_timber, { collide: false });
-    box(tx + 4.5, tg + 5.3, tz + 5.2, 0.35, 4.4, 0.35, materials.elora_timber, { collide: false });
+    box(tx, tg + 0.5, tz, 14, 1.0, 10, arch.stone);
+    box(tx, tg + 3.3, tz, 13.5, 4.6, 9.5, arch.planks);
+    gableRoof(tx, tg + 5.6, tz, 15, 3.6, 10.8, arch.thatch);
+    box(tx - 4.5, tg + 2.7, tz + 5.2, 0.35, 5.4, 0.35, arch.woodDark, { collide: false });
+    box(tx + 4.5, tg + 2.7, tz + 5.2, 0.35, 5.4, 0.35, arch.woodDark, { collide: false });
+    box(tx, tg + 5.35, tz + 5.2, 9.6, 0.3, 0.32, arch.woodDark, { collide: false, tileMeters: 2.4 });
+    addTimberFraming(tx, tg + 1.0, tz, 13.5, 4.6, 9.5);
     signPlane(tx, tg + 5.1, tz + 5.65, 6.2, 2.3, materials.tavern);
     // Hanging sign bracket & side sign so it reads from the village square.
     signPlane(tx + 7.15, tg + 4.4, tz, 4.2, 1.6, materials.tavern, Math.PI * 0.5);
+    box(tx + 6.85, tg + 5.23, tz, 0.7, 0.08, 0.08, arch.darkIron, { collide: false });
     for (let i = 0; i < 4; i++) {
-      cylinder(tx - 6.8 + i * 0.9, tg + 0.75, tz + 6.2, 0.42, 0.42, 1.2, materials.elora_timber);
+      cylinder(tx - 6.8 + i * 0.9, tg + 0.75, tz + 6.2, 0.42, 0.42, 1.2, arch.woodDark);
     }
-    box(tx, tg + 2.0, tz + 4.9, 1.8, 2.8, 0.18, glowAmber, { collide: false });
-    addPointLight(tx, tg + 2.6, tz + 6.2, 0xffa54a, 16, 18);
+    addDoorway(tx, tg + 1.0, tz + 4.77, 0, 1.8, 2.5, { stepDrop: 1.0 });
+    addWindow(tx - 5.85, tg + 2.9, tz + 4.76, 0, 1.05, 1.05, { shutters: false });
+    addWindow(tx + 5.85, tg + 2.9, tz + 4.76, 0, 1.05, 1.05, { shutters: false });
+    addWindow(tx - 6.76, tg + 3.0, tz - 0.5, -Math.PI * 0.5, 1.2, 1.1);
+    addWindow(tx + 6.76, tg + 2.35, tz, Math.PI * 0.5, 1.2, 1.0);
+    addHangingLantern(tx - 2.45, tg + 3.55, tz + 4.76, 0, { light: true, intensity: 5.0, distance: 12 });
+    addHangingLantern(tx + 2.45, tg + 3.55, tz + 4.76, 0, { light: false });
     addInteractable('abu_salim', 'hud_talk', tx, tg + 1.8, tz + 5.6, 3.6,
       () => ({ type: 'npc', id: 'char_abu_salim' }));
 
@@ -336,6 +679,17 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     box(bx, bg + 1.5, bz, 0.3, 3.0, 0.3, materials.elora_timber, { collide: false });
     box(bx, bg + 1.5, bz, 3.0, 3.0, 0.3, materials.elora_timber, { collide: false });
     signPlane(bx, bg + 2.1, bz + 0.22, 3.4, 1.9, materials.noticeBoard);
+
+    addVillagePaths([
+      { width: 2.6, points: [[-1222, -340], [-1236, -334], [-1252, -324], [-1262, -308], [-1264, -298]] },
+      { width: 3.0, points: [[-1220, -338], [-1208, -330], [-1188, -326], [-1168, -308], [-1154, -284], [-1149, -266], [-1148, -258.5]] },
+      { width: 2.8, points: [[-1218, -336], [-1204, -333], [-1190, -333], [-1179, -336], [-1177.4, -345.5]] },
+      { width: 2.2, points: [[-1222, -336], [-1212, -328], [-1198, -323], [-1188, -321.5], [-1180, -320]] },
+      { width: 1.8, points: [[-1198, -323], [-1202, -316.5], [-1202, -313]] },
+      { width: 2.2, points: [[-1264, -297.2], [-1274, -298.5], [-1282, -314], [-1285, -345], [-1285, -372], [-1284, -391]] }
+    ]);
+    addSignpost(-1212, -330, { rotY: 0.35 });
+    addSignpost(-1184, -334, { rotY: -0.6 });
   }
 
   function buildEasternForestAndCave() {
@@ -379,16 +733,34 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     for (let i = 0; i < 6; i++) {
       const px = rx + (i % 3) * 5.5;
       const pz = rz + Math.floor(i / 3) * 5.5;
-      cylinder(px, rg + rng.range(2.2, 4.5), pz, 0.55, 0.62, rng.range(4.4, 9), materials.five_eyed_stone, { collide: true });
+      // Extend shaft 2.6m downward only: top stays unchanged (lintel & collider top intact),
+      // bottom is always buried underground so broken columns never float.
+      cylinder(px, rg + rng.range(2.2, 4.5) - 1.3, pz, 0.55, 0.62, rng.range(4.4, 9) + 2.6,
+        materials.five_eyed_stone, { collide: true });
+      box(px, rg + 0.3, pz, 1.7, 0.6, 1.7, arch.stone, { collide: false });
     }
     box(rx + 5.5, rg + 8.4, rz, 12, 0.9, 2.2, materials.five_eyed_stone);
     cylinder(rx - 8, rg + 4, rz + 4, 0.9, 1.3, 8, materials.five_eyed_stone, { collide: true });
+    cylinder(rx + 12.5, rg + 0.46, rz + 9, 0.55, 0.55, 3.4, materials.five_eyed_stone,
+      { rotZ: Math.PI * 0.5, collide: false });
+    cylinder(rx + 13.3, rg + 0.46, rz + 12.4, 0.55, 0.55, 2.9, materials.five_eyed_stone,
+      { rotZ: Math.PI * 0.5, collide: false });
+    cylinder(rx + 4.5, rg + 0.46, rz + 13.5, 0.55, 0.55, 3.2, materials.five_eyed_stone,
+      { rotZ: Math.PI * 0.5, collide: false });
+    box(rx + 10.6, rg + 0.35, rz + 10.8, 1.4, 0.7, 1.4, arch.stone, { rotY: 0.35, collide: false });
 
     // Five-Eyed Stone Portal + RTL runes + concentric ring resonance puzzle.
     const px = cx, pz = cz, pg = terrain.heightAt(px, pz);
     box(px - 7.5, pg + 7.5, pz, 3.2, 15, 4.0, materials.five_eyed_stone);
     box(px + 7.5, pg + 7.5, pz, 3.2, 15, 4.0, materials.five_eyed_stone);
     box(px, pg + 15.6, pz, 18.2, 3.2, 4.4, materials.five_eyed_stone);
+    for (const sx of [-1, 1]) {
+      box(px + sx * 7.5, pg + 0.35, pz, 4.0, 0.7, 4.8, arch.stone, { collide: false });
+      box(px + sx * 7.5, pg + 7.2, pz + 2.05, 1.1, 12.4, 0.14, arch.stone, { collide: false });
+      box(px + sx * 5.82, pg + 7.2, pz + 2.04, 0.36, 12.4, 0.12, arch.stone, { collide: false });
+      box(px + sx * 7.5, pg + 13.65, pz + 2.08, 1.5, 0.45, 0.22, arch.stone, { collide: false });
+    }
+    box(px, pg + 17.48, pz, 19.6, 0.56, 5.1, arch.stone, { collide: false });
     signPlane(px, pg + 10.2, pz + 2.3, 9.0, 3.4, materials.fiveEyedRunes);
     const eyes = [];
     for (let i = 0; i < 5; i++) {
@@ -612,16 +984,31 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     addLandmark('frost_ember', 'poi_guardian_citadel', fx, fg, fz, 'varion');
     addCampfire('campfire_frost_ember', fx + 12, fz + 12, 'varion');
     box(fx - 12, fg + 3.2, fz, 12, 6.4, 10, materials.varion_basalt);
+    box(fx - 17.45, fg + 0.3, fz, 1.3, 0.6, 10.5, arch.stone, { collide: false });
+    box(fx - 9.85, fg + 0.3, fz, 7.7, 0.6, 10.5, arch.stone, { collide: false });
+    box(fx - 12, fg + 6.4, fz, 12.5, 0.3, 10.6, arch.stone, { collide: false });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        box(fx - 12 + sx * 6.0, fg + 3.2, fz + sz * 5.0, 0.6, 6.4, 0.6, arch.stone, { collide: false });
+      }
+    }
     gableRoof(fx - 12, fg + 6.4, fz, 13, 3.5, 11, materials.varion_snow);
     cylinder(fx - 17, fg + 8, fz - 3, 0.9, 1.1, 10, materials.varion_basalt);
     const forge = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.8, 0.4, 10), glowAmber);
     forge.position.set(fx - 9, fg + 1.2, fz + 4);
     group.add(forge);
-    addPointLight(fx - 9, fg + 2.5, fz + 5, 0xff8336, 28, 24);
+    addPointLight(fx - 9, fg + 2.5, fz + 5, 0xff8336, 18, 24);
+    addDoorway(fx - 15.2, fg + 0.02, fz + 5.01, 0, 1.5, 2.4, { stoneFrame: true });
+    addWindow(fx - 7.6, fg + 4.35, fz + 5.01, 0, 1.2, 1.0, { ironMullions: true, stoneFrame: true });
     addInteractable('burhan', 'hud_talk', fx - 9, fg + 1.8, fz + 6, 3.6,
       () => ({ type: 'npc', id: 'char_burhan' }));
-    box(fx + 14, fg + 2.8, fz - 4, 10, 5.6, 8, materials.elora_timber);
+    box(fx + 14, fg + 2.8, fz - 4, 10, 5.6, 8, arch.planks);
     gableRoof(fx + 14, fg + 5.6, fz - 4, 11, 3, 9, materials.varion_snow);
+    addTimberFraming(fx + 14, fg, fz - 4, 10, 5.6, 8);
+    addDoorway(fx + 14, fg + 0.02, fz + 0.01, 0, 1.6, 2.5);
+    addWindow(fx + 10.8, fg + 2.8, fz + 0.01, 0, 1.3, 1.1);
+    addWindow(fx + 17.2, fg + 2.8, fz + 0.01, 0, 1.3, 1.1);
+    addHangingLantern(fx + 15.65, fg + 3.25, fz + 0.01, 0, { light: true, intensity: 4.5, distance: 11 });
     box(fx + 2, fg + 1.5, fz + 16, 6.5, 2.2, 3.2, materials.elora_timber);
     for (let i = 0; i < 4; i++) {
       const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.18, 6, 12), materials.lantern_brass);
@@ -648,6 +1035,12 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     box(cx - 9, cg + 10, cz + 26, 7, 20, 7, materials.varion_basalt);
     box(cx + 9, cg + 10, cz + 26, 7, 20, 7, materials.varion_basalt);
     box(cx, cg + 19, cz + 26, 25, 3.5, 7, materials.varion_basalt);
+    for (const sx of [-1, 1]) {
+      box(cx + sx * 5.45, cg + 8.6, cz + 27.8, 0.3, 17.2, 3.2, arch.stone, { collide: false });
+      box(cx + sx * 5.78, cg + 8.6, cz + 29.56, 0.56, 17.2, 0.22, arch.stone, { collide: false });
+    }
+    box(cx, cg + 17.55, cz + 29.62, 1.8, 1.5, 0.24, arch.stone, { collide: false });
+    box(cx, cg + 20.95, cz + 26, 26.4, 0.4, 7.8, arch.stone, { collide: false });
     const seal = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 12), glowBlue);
     seal.position.set(cx, cg + 7.5, cz + 26.2);
     group.add(seal);
@@ -662,6 +1055,15 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
     // Sealed Chamber of Oren with Oren's stone plaque (RTL Arabic via t()).
     box(cx - 18, cg + 4.5, cz - 12, 12, 9, 12, materials.varion_basalt);
+    box(cx - 18, cg + 9.15, cz - 12, 12.8, 0.3, 12.8, arch.stone, { collide: false });
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        box(cx - 18 + sx * 6, cg + 4.5, cz - 12 + sz * 6, 0.6, 9, 0.6, arch.stone, { collide: false });
+      }
+    }
+    addDoorway(cx - 18, cg + 0.02, cz - 5.99, 0, 1.8, 2.9, { stoneFrame: true });
+    addWindow(cx - 11.99, cg + 4.4, cz - 12, Math.PI * 0.5, 0.9, 1.1, { stoneFrame: true, ironMullions: true });
+    addWindow(cx - 24.01, cg + 4.4, cz - 12, -Math.PI * 0.5, 0.9, 1.1, { stoneFrame: true, ironMullions: true });
     signPlane(cx - 18, cg + 5.0, cz - 5.8, 6.4, 3.2, materials.orenPlaque);
     addInteractable('oren_chamber', 'codex_oren_message_title', cx - 18, cg + 3, cz - 4.8, 3.8,
       () => ({ type: 'codex', id: 'codex_oren_message_title' }));
@@ -722,6 +1124,16 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       const sx = ox + Math.cos(a) * 22;
       const sz = oz + Math.sin(a) * 22;
       box(sx, og + 1.8, sz, 7, 3.6, 5.5, materials.zahir_sandstone, { rotY: -a });
+      // Hut local +X maps to radial (cos a, sin a) under rotY = -a; door group +Z uses doorRot.
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const doorRot = Math.atan2(ca, sa);
+      addDoorway(sx + ca * 3.51, og + 0.36, sz + sa * 3.51, doorRot, 1.25, 2.3, { stoneFrame: true });
+      // Tangent unit for doorRot local X is (sin a, -cos a).
+      const tx = sa, tz = -ca;
+      addWindow(sx + ca * 3.52 + tx * 1.8, og + 2.35, sz + sa * 3.52 + tz * 1.8, doorRot,
+        0.85, 0.95, { stoneFrame: true, shutters: false, ironMullions: true });
+      box(sx, og + 3.66, sz, 7.4, 0.26, 5.9, arch.stone, { rotY: -a, collide: false });
+      box(sx, og + 0.18, sz, 7.3, 0.36, 5.8, arch.stone, { rotY: -a, collide: false });
     }
     // Karim's brass rooftop observatory.
     const kx = ox + 26, kz = oz - 18, kg = terrain.heightAt(kx, kz);
@@ -732,6 +1144,14 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const telescope = cylinder(kx + 1.5, kg + 9.5, kz + 1.5, 0.45, 0.65, 5.2, materials.lantern_brass,
       { rotZ: 0.7, collide: false });
     void telescope;
+    for (const [ry, rr, tr] of [[3.6, 4.54, 0.12], [7.86, 4.24, 0.16]]) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(rr, tr, 8, 36), arch.stone);
+      band.rotation.x = Math.PI * 0.5;
+      band.position.set(kx, kg + ry, kz);
+      group.add(band);
+    }
+    addDoorway(kx, kg + 0.02, kz + 4.78, 0, 1.4, 2.5, { stoneFrame: true });
+    addWindow(kx, kg + 5.4, kz + 4.42, 0, 0.9, 0.95, { stoneFrame: true, shutters: false, ironMullions: true });
     addInteractable('karim_observatory', 'char_karim', kx, kg + 3, kz + 5, 3.8,
       () => ({ type: 'npc', id: 'char_karim' }));
     // Salma's glass-prism kiln.
@@ -779,6 +1199,12 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       box(gx, sg + 0.6, sz - 8, 0.45, 0.45, 16, glowCyan, { collide: false });
     }
     box(sx, sg + 9, sz + 27, 14, 18, 2.2, materials.five_eyed_stone);
+    for (const sxn of [-1, 1]) {
+      box(sx + sxn * 6.3, sg + 9, sz + 28.2, 1.4, 18, 0.4, arch.stone, { collide: false });
+      box(sx + sxn * 6.3, sg + 1.4, sz + 28.25, 2.0, 0.8, 0.7, arch.stone, { collide: false });
+    }
+    box(sx, sg + 14.2, sz + 28.16, 13.8, 0.7, 0.14, arch.stone, { collide: false });
+    box(sx, sg + 18.35, sz + 27, 16.2, 0.7, 3.4, arch.stone, { collide: false });
     signPlane(sx, sg + 10, sz + 28.3, 7.5, 3.0, materials.fiveEyedRunes);
     addPointLight(sx, sg + 8, sz + 6, 0xf2d79f, 36, 44);
     addInteractable('third_gate', 'q_mq19_title', sx, sg + 4, sz + 30, 4.2,
@@ -855,8 +1281,17 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     group.add(sail);
     addInteractable('captain_tariq', 'hud_sail', hx + 68, WORLD.seaLevel + 3, hz + 28, 4.2,
       () => ({ type: 'npc', id: 'char_tariq', sail: true }));
-    box(hx - 30, hg + 3.5, hz - 26, 11, 7, 9, materials.miravel_planks);
-    gableRoof(hx - 30, hg + 7, hz - 26, 12.5, 3.5, 10, materials.elora_thatch);
+    box(hx - 30, hg + 3.5, hz - 26, 11, 7, 9, arch.planks);
+    gableRoof(hx - 30, hg + 7, hz - 26, 12.5, 3.5, 10, arch.thatch);
+    addTimberFraming(hx - 30, hg, hz - 26, 11, 7, 9, arch.woodDark, 3.95);
+    addDoorway(hx - 30, hg + 0.02, hz - 21.49, 0, 1.7, 2.6);
+    addWindow(hx - 33.5, hg + 2.3, hz - 21.49, 0, 1.2, 1.15);
+    addWindow(hx - 26.5, hg + 2.3, hz - 21.49, 0, 1.2, 1.15);
+    addWindow(hx - 33.5, hg + 5.25, hz - 21.49, 0, 1.15, 1.0);
+    addWindow(hx - 26.5, hg + 5.25, hz - 21.49, 0, 1.15, 1.0);
+    addWindow(hx - 24.49, hg + 4.6, hz - 26, Math.PI * 0.5, 1.2, 1.15);
+    addWindow(hx - 35.51, hg + 4.6, hz - 26, -Math.PI * 0.5, 1.2, 1.15);
+    addHangingLantern(hx - 28.27, hg + 3.3, hz - 21.49, 0, { light: true, intensity: 4.0, distance: 10 });
     addInteractable('dana_loft', 'char_dana', hx - 30, hg + 2.2, hz - 20.8, 3.6,
       () => ({ type: 'npc', id: 'char_dana' }));
 
@@ -1021,7 +1456,59 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       box(tx, ag - 6, az + 26, 2.0, 12, 2.0, materials.five_eyed_stone);
       box(tx, ag - 0.4, az + 26, 8, 1.2, 10, materials.five_eyed_stone, { collide: false });
     }
-    const falseBookcase = box(ax - 10, ag + 3.5, az + 11.5, 7.5, 7, 1.4, materials.elora_timber);
+    const falseBookcase = box(ax - 10, ag + 3.5, az + 11.5, 7.5, 7, 1.4, arch.woodDark, { tileMeters: 2.2 });
+    // Shelves & books are children in local space (case spans x [-3.75,3.75], y [-3.5,3.5], front z = +0.7)
+    // so toggling falseBookcase.visible = false hides the entire bookshelf assembly at once.
+    localBox(falseBookcase, 0, 0, 0.73, 7.3, 6.8, 0.06, arch.recess, { castShadow: false });
+    localBox(falseBookcase, -3.69, 0, 0.96, 0.2, 7.04, 0.5, arch.woodDark);
+    localBox(falseBookcase, 3.69, 0, 0.96, 0.2, 7.04, 0.5, arch.woodDark);
+    localBox(falseBookcase, 0, 3.56, 0.99, 7.82, 0.16, 0.52, arch.woodDark);
+    localBox(falseBookcase, 0, -3.38, 0.99, 7.78, 0.22, 0.54, arch.woodDark);
+    for (const dx of [-1.2, 1.2]) {
+      localBox(falseBookcase, dx, 0.1, 0.96, 0.08, 6.72, 0.44, arch.woodDark);
+    }
+    const shelfYs = [-2.2, -1.0, 0.2, 1.4, 2.6];
+    for (const sy of shelfYs) {
+      localBox(falseBookcase, 0, sy, 0.97, 7.2, 0.09, 0.46, arch.woodDark);
+    }
+    const bays = [[-3.52, -1.28], [-1.12, 1.12], [1.28, 3.52]];
+    const bookBuckets = [[], [], []];
+    const brng = new PRNG(0xb00c5e1);
+    for (let s = 0; s < shelfYs.length; s++) {
+      const topY = shelfYs[s] + 0.045;
+      for (let b = 0; b < bays.length; b++) {
+        let cx = bays[b][0];
+        const bayMax = bays[b][1];
+        while (cx < bayMax - 0.13) {
+          const bw = 0.1 + brng() * 0.09;
+          if (cx + bw > bayMax) break;
+          const bh = 0.64 + brng() * 0.16;
+          const bd = 0.32 + brng() * 0.06;
+          const ci = Math.floor(brng() * 3) % 3;
+          bookBuckets[ci].push(cx + bw * 0.5, topY + bh * 0.5, 0.98, bw, bh, bd);
+          cx += bw + 0.012 + (brng() < 0.1 ? 0.11 : 0);
+        }
+      }
+    }
+    const bookMats = [arch.bookRed, arch.bookTeal, arch.bookOchre];
+    const scratchM = new THREE.Matrix4();
+    for (let c = 0; c < 3; c++) {
+      const arr = bookBuckets[c];
+      const count = arr.length / 6;
+      if (count === 0) continue;
+      const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), bookMats[c], count);
+      for (let i = 0; i < count; i++) {
+        const o = i * 6;
+        scratchM.makeScale(arr[o + 3], arr[o + 4], arr[o + 5]);
+        scratchM.setPosition(arr[o], arr[o + 1], arr[o + 2]);
+        inst.setMatrixAt(i, scratchM);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.castShadow = false;
+      inst.receiveShadow = true;
+      inst.computeBoundingSphere();
+      falseBookcase.add(inst);
+    }
     addSixthClue('arcadia', ax - 10, ag + 1.0, az + 8.0, 'q_sq081_title');
     clues[clues.length - 1].requiresBookcase = falseBookcase;
     addInteractable('jalal_vault', 'q_sq081_title', ax - 10, ag + 2.4, az + 13, 3.4, () => {
@@ -1193,9 +1680,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
   function dispose() {
     scene.remove(group);
+    const sharedMatList = Object.values(materials);
     group.traverse((obj) => {
+      if (obj.isInstancedMesh && obj.dispose) obj.dispose();
       if (obj.geometry) obj.geometry.dispose();
-      if (obj.material && obj.material.dispose && !Object.values(materials).includes(obj.material)) {
+      if (obj.material && obj.material.dispose && !ARCH_SET.has(obj.material) && !sharedMatList.includes(obj.material)) {
         obj.material.dispose();
       }
     });

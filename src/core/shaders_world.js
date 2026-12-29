@@ -123,7 +123,8 @@ vec3 kbsApplyEcho(vec3 color, vec3 worldPos, vec3 normal, vec3 viewDir, float an
   float shimmer = 0.5 + 0.5 * sin(worldPos.y * 3.4 - uTime * 5.2 + worldPos.x * 0.31 + worldPos.z * 0.27);
   vec3 ancient = mix(vec3(0.26, 0.88, 1.0), vec3(1.0, 0.78, 0.34), shimmer) * (0.45 + fres * 1.75);
   graded += ancient * echoActive * clamp(ancientMask + fres * 0.22, 0.0, 1.6);
-  float shell = exp(-pow((dist - uEchoRadius) / 2.6, 2.0)) * uEchoPulse;
+  float shellD = (dist - uEchoRadius) / 2.6;
+  float shell = exp(-shellD * shellD) * uEchoPulse;
   graded += mix(vec3(0.32, 0.90, 1.0), vec3(1.0, 0.76, 0.32), fres) * shell * 2.0;
   return graded;
 }
@@ -134,7 +135,6 @@ uniform sampler2D uAlbedoAtlas;
 uniform sampler2D uNormalAtlas;
 uniform sampler2D uOrmAtlas;
 vec4 kbsSampleAtlas(sampler2D tex, int idx, vec2 uv) {
-  vec2 t = fract(uv) * 0.94 + 0.03;
   vec2 tile = vec2(0.3333333, 0.5);
   vec2 off = vec2(0.0, 0.0);
   if (idx == 0) off = vec2(0.0, 0.0);
@@ -142,7 +142,13 @@ vec4 kbsSampleAtlas(sampler2D tex, int idx, vec2 uv) {
   else if (idx == 2) off = vec2(2.0, 0.0);
   else if (idx == 3) off = vec2(0.0, 1.0);
   else off = vec2(1.0, 1.0);
-  return texture2D(tex, (t + off) * tile);
+  // Gradients from continuous pre-fract UVs: never explode at tile wraps,
+  // while distant pixels still select coarse mips naturally (no moire).
+  vec2 scaled = uv * 0.92;
+  vec2 dx = dFdx(scaled) * tile;
+  vec2 dy = dFdy(scaled) * tile;
+  vec2 t = fract(uv) * 0.92 + 0.04;
+  return textureGrad(tex, (t + off) * tile, dx, dy);
 }
 vec4 kbsTriplanar(sampler2D tex, int idx, vec3 wp, vec3 n, float scale) {
   vec3 b = pow(abs(n), vec3(4.0));
@@ -170,8 +176,7 @@ export function createSkyMaterial(shared) {
       uSunColor: shared.uSunColor,
       uSkyPhase: shared.uSkyPhase,
       uHeartDir: shared.uHeartDir,
-      uHeartIntensity: shared.uHeartIntensity,
-      uFogColor: shared.uFogColor
+      uHeartIntensity: shared.uHeartIntensity
     },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -189,7 +194,6 @@ export function createSkyMaterial(shared) {
       uniform float uSkyPhase;
       uniform vec3 uHeartDir;
       uniform float uHeartIntensity;
-      uniform vec3 uFogColor;
       ${GLSL_COMMON}
 
       void main() {
@@ -197,64 +201,81 @@ export function createSkyMaterial(shared) {
         float elev = clamp(dir.y, -1.0, 1.0);
         float cycle = fract(uSkyPhase);
         float night = smoothstep(0.58, 0.92, cycle) * (1.0 - smoothstep(0.95, 1.0, cycle));
-        float dawn = 1.0 - smoothstep(0.0, 0.32, cycle);
         float dusk = smoothstep(0.32, 0.65, cycle) * (1.0 - night);
 
-        // Rayleigh scattering tint across Silver-Indigo Dawn, Pale Amber
-        // Twilight, Bruised Violet Dusk, and Deep Starlit Night.
-        vec3 zenithDawn = vec3(0.018, 0.030, 0.072);
-        vec3 zenithDusk = vec3(0.022, 0.016, 0.052);
-        vec3 zenithNight = vec3(0.004, 0.007, 0.020);
+        // Three-stop twilight-to-starry gradient: zenith -> mid-sky -> horizon.
+        vec3 zenithDawn = vec3(0.020, 0.034, 0.082);
+        vec3 zenithDusk = vec3(0.024, 0.018, 0.060);
+        vec3 zenithNight = vec3(0.004, 0.008, 0.024);
         vec3 zenith = mix(zenithDawn, zenithDusk, dusk);
         zenith = mix(zenith, zenithNight, night);
 
-        vec3 horizonDawn = vec3(0.095, 0.115, 0.175);
-        vec3 horizonDusk = vec3(0.170, 0.095, 0.065);
-        vec3 horizonNight = vec3(0.018, 0.026, 0.050);
+        vec3 midDawn = vec3(0.052, 0.072, 0.135);
+        vec3 midDusk = vec3(0.082, 0.052, 0.125);
+        vec3 midNight = vec3(0.010, 0.017, 0.042);
+        vec3 midSky = mix(midDawn, midDusk, dusk);
+        midSky = mix(midSky, midNight, night);
+
+        vec3 horizonDawn = vec3(0.115, 0.130, 0.185);
+        vec3 horizonDusk = vec3(0.205, 0.112, 0.072);
+        vec3 horizonNight = vec3(0.024, 0.034, 0.066);
         vec3 horizon = mix(horizonDawn, horizonDusk, dusk);
         horizon = mix(horizon, horizonNight, night);
 
-        float rayleigh = pow(1.0 - max(elev, 0.0), 2.6);
-        vec3 col = mix(zenith, horizon, rayleigh);
+        float ePos = max(elev, 0.0);
+        vec3 col = mix(horizon, midSky, smoothstep(0.0, 0.24, ePos));
+        col = mix(col, zenith, smoothstep(0.18, 0.85, ePos));
 
         // Mie forward scattering: restrained amber dusk halo, never white glare.
         float mu = max(dot(dir, normalize(uSunDir)), 0.0);
-        float mie = pow(mu, 8.0) * 0.12 + pow(mu, 72.0) * 0.42;
+        float mie = pow(mu, 8.0) * 0.11 + pow(mu, 72.0) * 0.38;
         vec3 mieTint = mix(vec3(0.85, 0.48, 0.22), uSunColor, 0.35);
-        col += mieTint * mie * (1.0 - night * 0.78) * (0.45 + rayleigh * 0.45);
+        col += mieTint * mie * (1.0 - night * 0.78) * (0.35 + exp(-ePos * 5.0) * 0.45);
 
-        // Soft procedural twilight cloud banks.
-        if (elev > -0.02) {
-          vec2 cloudUv = dir.xz / (elev + 0.34) * 0.72 + vec2(uTime * 0.004, uTime * 0.002);
-          float clouds = kbsFbm(cloudUv * 1.6);
-          float veil = smoothstep(0.52, 0.78, clouds) * smoothstep(0.0, 0.22, elev) * 0.16;
-          col = mix(col, mix(vec3(0.09, 0.10, 0.16), mieTint, mu * 0.4), veil);
+        // Subtle high-altitude cirrus only well above the horizon (no haze bands).
+        float highCloudMask = smoothstep(0.15, 0.40, elev);
+        if (highCloudMask > 0.001) {
+          vec2 cloudUv = dir.xz / max(elev, 0.15) * vec2(0.42, 1.15) + vec2(uTime * 0.0035, uTime * 0.0015);
+          float clouds = kbsFbm(cloudUv * 1.5 + kbsFbm(cloudUv * 2.7) * 0.35);
+          float wisps = smoothstep(0.56, 0.84, clouds);
+          float veil = wisps * highCloudMask * 0.13;
+          vec3 cloudCol = mix(vec3(0.065, 0.080, 0.145), mieTint * 0.62, mu * 0.55 + 0.15);
+          col = mix(col, cloudCol, veil);
         }
 
-        // Multi-layer procedural stars with the intentional southern void:
-        // 900 years ago the constellation directly over Zahir vanished.
+        // Seam-free 3D lattice point stars (no atan branch cut, no pole pinching),
+        // preserving the intentional starless void over Zahir.
         vec3 gapCenter = normalize(vec3(0.06, 0.43, 0.90));
         float ang = acos(clamp(dot(dir, gapCenter), -1.0, 1.0));
         float voidMask = smoothstep(0.20, 0.31, ang);
-        float horizonMask = smoothstep(0.02, 0.26, elev);
-        vec2 starUv = vec2(atan(dir.z, dir.x), asin(clamp(elev, -1.0, 1.0)));
-        float stars = 0.0;
+        float horizonMask = smoothstep(0.035, 0.24, elev);
+        vec3 starCol = vec3(0.0);
         for (int layer = 0; layer < 2; layer++) {
-          float scale = layer == 0 ? 180.0 : 330.0;
-          vec2 cell = floor(starUv * scale);
-          float r = kbsHash21(cell + float(layer) * 71.3);
-          float threshold = layer == 0 ? 0.992 : 0.9965;
-          float star = step(threshold, r);
-          vec2 local = fract(starUv * scale) - 0.5;
-          float disc = exp(-dot(local, local) * 46.0);
-          float twinkle = 0.7 + 0.3 * sin(uTime * (1.6 + r * 6.0) + r * 43.0);
-          stars += star * disc * twinkle * (layer == 0 ? 1.3 : 0.75);
+          float scale = layer == 0 ? 130.0 : 205.0;
+          vec3 p = dir * scale;
+          vec3 cell = floor(p);
+          vec3 rnd = vec3(
+            kbsHash31(cell + 11.7 + float(layer) * 37.0),
+            kbsHash31(cell + 27.3 + float(layer) * 53.0),
+            kbsHash31(cell + 41.9 + float(layer) * 19.0)
+          );
+          float r = kbsHash31(cell + 63.1 + float(layer) * 71.0);
+          float threshold = layer == 0 ? 0.972 : 0.988;
+          float present = step(threshold, r);
+          vec3 center = vec3(0.30) + rnd * 0.40;
+          vec3 local = fract(p) - center;
+          float d2 = dot(local, local);
+          float core = exp(-d2 * (layer == 0 ? 95.0 : 145.0));
+          float twinkle = 0.80 + 0.20 * sin(uTime * (1.4 + r * 3.5) + rnd.x * 40.0);
+          vec3 tint = mix(vec3(0.74, 0.85, 1.0), vec3(1.0, 0.86, 0.66), rnd.y);
+          float bright = layer == 0 ? (1.15 + rnd.z * 0.85) : 0.55;
+          starCol += tint * (present * core * twinkle * bright);
         }
-        stars *= horizonMask * voidMask * (0.10 + night * 0.65 + dusk * 0.12);
-        col += mix(vec3(0.78, 0.88, 1.0), vec3(1.0, 0.88, 0.68), kbsHash21(floor(starUv * 180.0))) * stars;
+        col += starCol * (horizonMask * voidMask * (0.24 + night * 1.15 + dusk * 0.34));
 
         // Haunting faint violet rim around the starless gap.
-        col += vec3(0.04, 0.025, 0.07) * exp(-pow((ang - 0.265) / 0.035, 2.0)) * horizonMask * 0.5;
+        float rimD = (ang - 0.265) / 0.035;
+        col += vec3(0.04, 0.025, 0.07) * exp(-rimD * rimD) * horizonMask * 0.5;
 
         // Distant Heart of Light (قلب النور) beacon above Arcadia's Spire.
         float hDot = max(dot(dir, normalize(uHeartDir)), 0.0);
@@ -266,8 +287,9 @@ export function createSkyMaterial(shared) {
         vec3 heartCol = mix(vec3(1.0, 0.80, 0.36), vec3(0.42, 0.92, 1.0), 0.38 + 0.2 * sin(uTime * 1.4));
         col += heartCol * (core + prism + halo + rays) * uHeartIntensity * flicker;
 
-        // Ground haze ties the dome seamlessly into the regional fog color.
-        col = mix(col, uFogColor, (1.0 - smoothstep(-0.22, 0.10, elev)) * 0.86);
+        // Crisp horizon falloff into deep night ground tone below elev = 0 (no haze).
+        vec3 under = mix(horizon * 0.52, vec3(0.010, 0.014, 0.028), smoothstep(0.0, 0.22, -elev));
+        col = mix(under, col, smoothstep(-0.025, 0.02, elev));
         gl_FragColor = vec4(col, 1.0);
       }
     `
@@ -277,12 +299,15 @@ export function createSkyMaterial(shared) {
 // ---------------------------------------------------------------------------
 // 2. Five-Biome Triplanar Slope-Blended Terrain
 // ---------------------------------------------------------------------------
-export function createTerrainMaterial(shared) {
+export function createTerrainMaterial(shared, options = {}) {
+  const horizonClip = !!options.horizonClip;
   return new THREE.ShaderMaterial({
-    name: 'KBS_FiveBiomeTriplanarTerrain',
+    name: horizonClip ? 'KBS_DistantHorizonTerrain' : 'KBS_FiveBiomeTriplanarTerrain',
+    defines: horizonClip ? { KBS_HORIZON_CLIP: 1 } : {},
     uniforms: {
       ...shared,
-      uTileScale: { value: 0.085 }
+      uTileScale: { value: 0.085 },
+      uHorizonBounds: { value: options.bounds || new THREE.Vector4(-2000, -2000, 2000, 2000) }
     },
     vertexShader: /* glsl */`
       attribute vec4 aBiome;
@@ -308,13 +333,20 @@ export function createTerrainMaterial(shared) {
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform float uTileScale;
+      uniform vec4 uHorizonBounds;
       ${GLSL_COMMON}
       ${GLSL_ECHO}
       ${GLSL_ATLAS}
 
       void main() {
+        #ifdef KBS_HORIZON_CLIP
+          if (vWorldPos.x > uHorizonBounds.x && vWorldPos.x < uHorizonBounds.z &&
+              vWorldPos.z > uHorizonBounds.y && vWorldPos.z < uHorizonBounds.w) discard;
+        #endif
         vec3 N = normalize(vNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
+        float camDist = length(cameraPosition - vWorldPos);
+        float detailFade = 1.0 - smoothstep(45.0, 340.0, camDist);
         float slope = 1.0 - clamp(N.y, 0.0, 1.0);
 
         float w0 = clamp(vBiome.x, 0.0, 1.0);
@@ -325,8 +357,8 @@ export function createTerrainMaterial(shared) {
         float total = w0 + w1 + w2 + w3 + w4 + 0.00001;
         w0 /= total; w1 /= total; w2 /= total; w3 /= total; w4 /= total;
 
-        // Automatic slope-based triplanar projection; steep cliffs expose strata.
-        float scale = uTileScale * (1.0 + slope * 0.55);
+        // Constant world-space texel scale (slope-scaled UVs shimmer on hills).
+        float scale = uTileScale;
         vec3 albedo = vec3(0.0);
         vec3 nTs = vec3(0.0);
         vec4 orm = vec4(0.0);
@@ -336,11 +368,13 @@ export function createTerrainMaterial(shared) {
         if (w3 > 0.001) { albedo += kbsTriplanar(uAlbedoAtlas, 3, vWorldPos, N, scale).rgb * w3; nTs += kbsTriplanar(uNormalAtlas, 3, vWorldPos, N, scale).rgb * w3; orm += kbsTriplanar(uOrmAtlas, 3, vWorldPos, N, scale) * w3; }
         if (w4 > 0.001) { albedo += kbsTriplanar(uAlbedoAtlas, 4, vWorldPos, N, scale * 0.75).rgb * w4; nTs += kbsTriplanar(uNormalAtlas, 4, vWorldPos, N, scale * 0.75).rgb * w4; orm += kbsTriplanar(uOrmAtlas, 4, vWorldPos, N, scale * 0.75) * w4; }
 
-        // Apply tangent-space detail as subtle perturbation without TBN allocation.
-        N = normalize(N + (nTs * 2.0 - 1.0) * 0.22);
-        float strata = 0.5 + 0.5 * sin(vWorldPos.y * 0.52 + kbsFbm(vWorldPos.xz * 0.05) * 4.0);
-        albedo *= mix(1.0, 0.68 + strata * 0.42, smoothstep(0.25, 0.72, slope));
-        albedo *= 0.90 + orm.b * 0.22;
+        // Distance-attenuated micro normal perturbation kills distant hill moire.
+        N = normalize(N + (nTs * 2.0 - 1.0) * (0.20 * detailFade));
+        float strata = 0.5 + 0.5 * sin(vWorldPos.y * 0.22 + kbsFbm(vWorldPos.xz * 0.03) * 3.0);
+        albedo *= mix(1.0, 0.80 + strata * 0.28, smoothstep(0.28, 0.75, slope) * detailFade);
+        // Low-frequency world color patches replace micro contrast at range.
+        float macro = kbsNoise2(vWorldPos.xz * 0.011) * 0.65 + kbsNoise2(vWorldPos.xz * 0.037) * 0.35;
+        albedo *= (0.88 + macro * 0.24) * (0.93 + orm.b * 0.14);
 
         float ndl = max(dot(N, normalize(uSunDir)), 0.0);
         float wrap = clamp((dot(N, normalize(uSunDir)) + 0.35) / 1.35, 0.0, 1.0);
@@ -352,12 +386,14 @@ export function createTerrainMaterial(shared) {
           uSunColor * wrap * 1.34
         );
         vec3 H = normalize(normalize(uSunDir) + V);
-        float spec = pow(max(dot(N, H), 0.0), mix(8.0, 96.0, 1.0 - orm.r)) * (0.08 + orm.g * 0.55) * ndl;
+        float spec = pow(max(dot(N, H), 0.0), mix(8.0, 96.0, 1.0 - orm.r)) * (0.08 + orm.g * 0.55) * ndl * mix(0.15, 1.0, detailFade);
         vec3 color = diffuse + uSunColor * spec;
 
-        // Specular micro-sparkle across Varion snowdrifts & Zahir star-sand.
-        float sparkleCell = kbsHash21(floor(vWorldPos.xz * 6.5 + V.xz * 11.0));
-        float sparkle = pow(sparkleCell, 28.0) * (w1 + w2) * max(dot(N, V), 0.0) * 2.6;
+        // Specular micro-sparkle strictly near camera on snowdrifts & star-sand.
+        // Fixed world-space hash so sparkles never swim with camera movement.
+        float sparkleCell = kbsHash21(floor(vWorldPos.xz * 5.0));
+        float sparkleNear = 1.0 - smoothstep(12.0, 55.0, camDist);
+        float sparkle = pow(sparkleCell, 28.0) * (w1 + w2) * max(dot(N, V), 0.0) * 1.2 * sparkleNear;
         color += mix(vec3(0.72, 0.90, 1.0), vec3(1.0, 0.84, 0.52), w2 / max(w1 + w2, 0.001)) * sparkle;
 
         color += albedo * orm.a * vec3(0.45, 0.85, 1.0) * 0.7;
@@ -584,13 +620,21 @@ export function createGrassMaterial(shared) {
       void main() {
         vec3 N = normalize(vNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 tint = uGrassTint * mix(vec3(0.68, 0.78, 0.55), vec3(1.25, 1.05, 0.62), vTint);
-        vec3 col = mix(tint * 0.42, tint * 1.35, vHeight);
-        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.5) / 1.5, 0.0, 1.0);
-        col *= uAmbientColor * 0.55 + uSunColor * wrap * 1.15;
-        // Translucent backlit rim through twilight canopy.
-        float back = pow(max(dot(-V, normalize(uSunDir)), 0.0), 3.0) * vHeight;
-        col += uSunColor * tint * back * 0.75;
+        float patch = kbsNoise2(vWorldPos.xz * 0.055);
+        float patchFine = kbsNoise2(vWorldPos.xz * 0.23 + 17.3);
+        // Shaded cool roots -> olive/emerald mid -> warm olive-gold sunlit tips.
+        vec3 rootCol = uGrassTint * vec3(0.50, 0.56, 0.50);
+        vec3 midCol = uGrassTint * vec3(1.06, 1.14, 0.90);
+        vec3 tipCol = uGrassTint * mix(vec3(1.24, 1.26, 0.86), vec3(1.42, 1.24, 0.74), vTint);
+        vec3 blade = mix(rootCol, midCol, smoothstep(0.0, 0.52, vHeight));
+        blade = mix(blade, tipCol, smoothstep(0.45, 1.0, vHeight));
+        blade *= mix(vec3(0.90, 0.97, 0.92), vec3(1.08, 1.05, 0.95), vTint);
+        vec3 col = blade * mix(0.58, 1.18, vHeight) * mix(0.88, 1.12, patch) * mix(0.94, 1.06, patchFine);
+        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.45) / 1.45, 0.0, 1.0);
+        col *= uAmbientColor * 0.62 + uSunColor * wrap * 1.08;
+        // Warm translucent rim through twilight tips when backlit.
+        float back = pow(max(dot(-V, normalize(uSunDir)), 0.0), 3.0) * vHeight * vHeight;
+        col += uSunColor * tipCol * back * 0.45;
         col = kbsApplyEcho(col, vWorldPos, N, V, 0.22 + vHeight * 0.2);
         col = kbsApplyFog(col, vWorldPos, cameraPosition, uFogColor, uFogDensity);
         gl_FragColor = vec4(col, 1.0);
@@ -647,9 +691,20 @@ export function createCanopyMaterial(shared, tint = 0x35563b) {
       void main() {
         vec3 N = normalize(vNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
-        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.6) / 1.6, 0.0, 1.0);
+        float upFactor = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+        float clump = kbsNoise2(vWorldPos.xz * 0.85 + vWorldPos.y * 0.55);
+        float clump2 = kbsNoise2(vWorldPos.xz * 2.1 - vWorldPos.y * 1.3);
+        // Shaded cool interior/underside, olive-emerald body, warm sunlit outer leaf.
+        vec3 deepShade = uCanopyTint * vec3(0.44, 0.54, 0.48);
+        vec3 midLeaf = uCanopyTint * vec3(1.08, 1.16, 0.94);
+        vec3 sunTip = mix(uCanopyTint * 1.58, vec3(0.20, 0.30, 0.12), 0.28);
+        vec3 leaf = mix(deepShade, midLeaf, smoothstep(0.05, 0.68, upFactor));
+        leaf = mix(leaf, sunTip, smoothstep(0.58, 1.0, upFactor) * (0.40 + 0.60 * clump));
+        leaf *= mix(0.80, 1.20, clump) * mix(0.92, 1.08, clump2);
+        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.5) / 1.5, 0.0, 1.0);
         float back = pow(max(dot(-V, normalize(uSunDir)), 0.0), 2.5);
-        vec3 col = uCanopyTint * (uAmbientColor * 0.55 + uSunColor * wrap * 1.15) + uSunColor * back * 0.32;
+        vec3 col = leaf * (uAmbientColor * (0.50 + upFactor * 0.34) + uSunColor * wrap * 1.16)
+          + uSunColor * leaf * back * (0.24 + 0.22 * clump);
         col = kbsApplyEcho(col, vWorldPos, N, V, 0.2);
         col = kbsApplyFog(col, vWorldPos, cameraPosition, uFogColor, uFogDensity);
         gl_FragColor = vec4(col, 1.0);

@@ -177,7 +177,9 @@ function addSatchel(hips, mat, strapMat) {
 
 function buildNader(textures, owned, p) {
   const m = textures && textures.materials ? textures.materials : {};
-  const cloakMat = m.nader_cloak || p.std(0x2f3a57, 0.84, 0.04, 0x101a2a, 0.2);
+  // Clone shared cloak material so warm rim only affects Nader and shared textures.materials stay untouched.
+  const cloakMat = m.nader_cloak ? m.nader_cloak.clone() : p.std(0x2f3a57, 0.84, 0.04, 0x101a2a, 0.2);
+  if (m.nader_cloak) owned.push(cloakMat);
   const clothMat = m.elora_timber || p.std(0x4a3f35, 0.86, 0.03);
   const leatherMat = p.std(0x5a4638, 0.78, 0.07);
   const skinMat = p.std(0xcfa27a, 0.66, 0.04);
@@ -358,18 +360,47 @@ function buildShadowStalker(owned, p, variant = 0) {
   };
 }
 
+// Single shared warm rim hook -> one program cache key across all rig materials.
+// Clamps base of pow() to [0, 1] so rim factor is NaN-safe. Applied after emissive map.
+function warmRimShader(shader) {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <emissivemap_fragment>',
+    `#include <emissivemap_fragment>
+      vec3 kbsRimV = normalize( vViewPosition );
+      float kbsRimF = pow( 1.0 - clamp( dot( normal, kbsRimV ), 0.0, 1.0 ), 3.0 );
+      totalEmissiveRadiance += vec3( 0.95, 0.62, 0.32 ) * kbsRimF * 0.14;`
+  );
+}
+
+function kbsRimProgramKey() {
+  return 'kbsWarmRim';
+}
+
 export function createCharacterRig(type, textures = { materials: {} }) {
   const owned = [];
   const p = createPalette(owned);
+  let rig;
   switch (type) {
-    case 'nader': return buildNader(textures, owned, p);
-    case 'rayan': return buildRayan(textures, owned, p);
-    case 'lian': return buildLian(textures, owned, p);
-    case 'abu_salim': return buildAbuSalim(textures, owned, p);
-    case 'guardian': return buildGuardian(textures, owned, p);
-    case 'shadow_stalker': return buildShadowStalker(owned, p, 0);
-    default: return buildNader(textures, owned, p);
+    case 'nader': rig = buildNader(textures, owned, p); break;
+    case 'rayan': rig = buildRayan(textures, owned, p); break;
+    case 'lian': rig = buildLian(textures, owned, p); break;
+    case 'abu_salim': rig = buildAbuSalim(textures, owned, p); break;
+    case 'guardian': rig = buildGuardian(textures, owned, p); break;
+    case 'shadow_stalker': rig = buildShadowStalker(owned, p, 0); break;
+    default: rig = buildNader(textures, owned, p); break;
   }
+  if (rig && rig.kind !== 'shadow_stalker' && Array.isArray(rig.ownedMaterials)) {
+    for (let i = 0; i < rig.ownedMaterials.length; i++) {
+      const mat = rig.ownedMaterials[i];
+      if (!mat || !mat.isMeshStandardMaterial || mat.toneMapped === false || mat.transparent) continue;
+      if (mat.userData && mat.userData.kbsWarmRim) continue;
+      mat.userData.kbsWarmRim = true;
+      mat.onBeforeCompile = warmRimShader;
+      mat.customProgramCacheKey = kbsRimProgramKey;
+      mat.needsUpdate = true;
+    }
+  }
+  return rig;
 }
 
 // Smoothly rotate the rig's local +Z toward heading yaw = atan2(dx, dz).

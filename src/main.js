@@ -559,6 +559,13 @@ export class Engine {
     this.scene.add(key.target);
     this.keyLight = key;
 
+    // Constant-visibility warm fill light keeps hero & NPC silhouettes readable at twilight.
+    // Never toggled on/off so material shader programs are never recompiled.
+    const fill = new THREE.PointLight(0xffb070, 1.8, 7.5, 2);
+    fill.position.set(this.player.pos.x, this.player.feetY + 2.15, this.player.pos.z);
+    this.scene.add(fill);
+    this.playerFillLight = fill;
+
     if (this.hudRoot) {
       this.hudTop = this.hudRoot.querySelector('#hud-top');
       this.hudToasts = this.hudRoot.querySelector('#hud-toasts');
@@ -1125,6 +1132,10 @@ export class Engine {
     this.keyLight.target.position.set(p.x, 0, p.z);
     this.keyLight.position.copy(this.shared.uSunDir.value).multiplyScalar(420).add(this.keyLight.target.position);
     this.keyLight.target.updateMatrixWorld();
+    if (this.playerFillLight) {
+      const baseY = Number.isFinite(this.player.feetY) ? this.player.feetY : p.y;
+      this.playerFillLight.position.set(p.x, baseY + 2.15, p.z);
+    }
   }
 
   updateHUD(frameDt) {
