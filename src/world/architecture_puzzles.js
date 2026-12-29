@@ -1480,13 +1480,13 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         let cx = bays[b][0];
         const bayMax = bays[b][1];
         while (cx < bayMax - 0.13) {
-          const bw = 0.1 + brng() * 0.09;
+          const bw = brng.range(0.1, 0.19);
           if (cx + bw > bayMax) break;
-          const bh = 0.64 + brng() * 0.16;
-          const bd = 0.32 + brng() * 0.06;
-          const ci = Math.floor(brng() * 3) % 3;
+          const bh = brng.range(0.64, 0.8);
+          const bd = brng.range(0.32, 0.38);
+          const ci = Math.min(2, Math.floor(brng.next() * 3));
           bookBuckets[ci].push(cx + bw * 0.5, topY + bh * 0.5, 0.98, bw, bh, bd);
-          cx += bw + 0.012 + (brng() < 0.1 ? 0.11 : 0);
+          cx += bw + 0.012 + (brng.chance(0.1) ? 0.11 : 0);
         }
       }
     }
