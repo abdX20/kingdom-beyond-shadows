@@ -450,6 +450,311 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     pos: new THREE.Vector3(gx, terrain.heightAt(gx, gz), gz), patrolRadius: 6
   }));
 
+
+  // KBS_KINGDOM_CROWD_V1_START
+  // Living kingdom citizens, patrolling guards, merchants, sailors & scholars
+  // Distance-culled (>120m paused, >185m hidden) with zero per-frame allocations.
+  const _kbsCrowdOwnedMats = [];
+  const _kbsCrowdTarget = new THREE.Vector3();
+
+  const _kbsKingdomPalettes = {
+    varion:  { primary: 0x1d4b78, secondary: 0x7398bd, accent: 0x8be2ff, armor: 0x3b485c },
+    zahir:   { primary: 0xa82e2b, secondary: 0xd9b26a, accent: 0xf5cc6c, armor: 0x9c7442 },
+    miravel: { primary: 0x1b4569, secondary: 0xdce4ec, accent: 0x62d9f5, armor: 0x2f5370 },
+    arcadia: { primary: 0xd8d3e8, secondary: 0xdcb45a, accent: 0x7ef2ff, armor: 0xc2b8d6 },
+    elora:   { primary: 0x2f5443, secondary: 0x7a593d, accent: 0xdcb66a, armor: 0x45565e }
+  };
+
+  const _kbsLines = {
+    npc_varion_guard: [
+      'رياح فاريون قارصة اليوم، لكن بوابة القلعة مفتوحة للضيوف.',
+      'الحراس يراقبون القمم منذ سقوط الظلال الأولى.',
+      'إن دخلت قاعة الحراس فاحترم الصمت القديم.'
+    ],
+    npc_varion_citizen: [
+      'أخيراً هدأت العاصفة الثلجية فوق الساحة!',
+      'دفء المشاعل هو كل ما يبقينا صامدين في هذا البرد.',
+      'سمعت أن مسافراً من إيلورا وصل إلى قلعة الحراس.'
+    ],
+    npc_zahir_guard: [
+      'شمس زاهير لا تنطفئ، ونحن نحرس مسلّاتها ليلاً ونهاراً.',
+      'المعبد الشمسي مفتوح أمامك، تأمّل نقوشه الذهبية.',
+      'احذر رمال الوادي خارج الساحة، فطرقها خادعة.'
+    ],
+    npc_zahir_merchant: [
+      'أجود التوابل والحرير القرمزي من قلب المدينة الغارقة!',
+      'القوافل عادت أخيراً إلى ساحة الشمس بعد سنوات طويلة.',
+      'إن كنت تبحث عن أسرار زاهير، ابدأ من المعبد المدرّج.'
+    ],
+    npc_miravel_guard: [
+      'منارة اللهب الأزرق تهدي كل السفن العائدة للميناء.',
+      'الأمواج هادئة اليوم، والساحة عامرة بالبحّارة.',
+      'أهلاً بك في ميرافيل، جوهرة الساحل الغربي.'
+    ],
+    npc_miravel_sailor: [
+      'السفينة التي لا تغرق تلوح في الأفق البعيد كل مساء.',
+      'ريحة البحر والفوانيس الزرقاء لا تُضاهى بأي مملكة.',
+      'القوارب جاهزة للإبحار متى ما استدعانا القبطان طارق.'
+    ],
+    npc_arcadia_sentinel: [
+      'مرحباً بك في ساحة أركاديا، قلب الممالك الخمس.',
+      'الحلقات الفلكية فوقنا لم تتوقف عن الدوران منذ قرون.',
+      'الأقواس الأربع مفتوحة؛ اتجه شمالاً نحو قدس البوابة الخامسة.'
+    ],
+    npc_arcadia_scholar: [
+      'كل حلقة ذهبية في السماء تقيس نبضاً من نبضات الزمن.',
+      'المخطوطات في الأرشيف الأعظم تتحدث عن العالم السادس.',
+      'عجيب كيف تتناغم أركاديا مع ضوء الفجر والغسق.'
+    ],
+    npc_elora_villager: [
+      'عادت الحياة إلى طرقات إيلورا منذ عودتك يا نادر.',
+      'رائحة الخشب والدخان في القرية تبعث الطمأنينة.',
+      'انتبه لنفسك إن عبرت الغابة الشرقية نحو الكهف.'
+    ],
+    npc_elora_keeper: [
+      'عقارب برج الساعة تدور بانتظام، لكن الجرس الخامس يحمل السر.',
+      'اقرع الأجراس حول الساحة واستمع لصدى الشلال.',
+      'هذا البرج أقدم من كل بيوت قرية الرماد.'
+    ],
+    npc_elora_scholar: [
+      'كل كتاب على هذه الرفوف يحفظ ذكرى منسية لعابر قديم.',
+      'الحكيم إدريس ينتظرك عند منصّة الذكريات في الوسط.',
+      'انظر إلى كرات الضوء تحت القبة، إنها أصداء الماضي.'
+    ]
+  };
+
+  function tintCrowdRig(rig, kingdom, isGuard, seedIdx) {
+    const pal = _kbsKingdomPalettes[kingdom] || _kbsKingdomPalettes.elora;
+    const scaleVar = 0.94 + ((seedIdx * 37) % 13) * 0.01;
+    rig.root.scale.multiplyScalar(scaleVar);
+    let partIdx = 0;
+    rig.root.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const nm = String(obj.name || '').toLowerCase();
+      if (/head|face|eye|hair|beard|skin|hand|blade|sword|metal/.test(nm)) return;
+      const orig = obj.material;
+      if (!orig.color) return;
+      // Skip light skin-like peach tones even if mesh is unnamed
+      const hsl = { h: 0, s: 0, l: 0 };
+      orig.color.getHSL(hsl);
+      if (hsl.h > 0.04 && hsl.h < 0.13 && hsl.l > 0.55 && hsl.s < 0.65) return;
+
+      const mat = orig.clone();
+      _kbsCrowdOwnedMats.push(mat);
+      const pick = isGuard
+        ? (partIdx % 3 === 0 ? pal.armor : (partIdx % 3 === 1 ? pal.primary : pal.accent))
+        : (partIdx % 2 === 0 ? pal.primary : pal.secondary);
+      const targetCol = new THREE.Color(pick);
+      // Slight per-person shade variation so no two citizens look identical
+      targetCol.offsetHSL(((seedIdx % 5) - 2) * 0.012, 0, ((seedIdx % 3) - 1) * 0.04);
+      mat.color.lerp(targetCol, isGuard ? 0.78 : 0.72);
+      obj.material = mat;
+      partIdx++;
+    });
+  }
+
+  function createCrowdNpc({ id, nameKey, rigType, kingdom, isGuard, waypoints, homeX, homeZ, wanderR, speed, seedIdx }) {
+    const rig = createCharacterRig(rigType, textures);
+    tintCrowdRig(rig, kingdom, isGuard, seedIdx);
+    const startX = waypoints ? waypoints[0][0] : homeX;
+    const startZ = waypoints ? waypoints[0][1] : homeZ;
+    rig.root.position.set(startX, 0, startZ);
+    groundSnap(rig.root.position, terrain);
+    scene.add(rig.root);
+
+    let rng = (seedIdx * 1103515245 + 12345) >>> 0;
+    const nextRnd = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return rng / 4294967296; };
+
+    const lines = _kbsLines[nameKey] || ['أهلاً بك أيها المسافر.'];
+    const npc = {
+      id,
+      nameKey,
+      rig,
+      type: rigType,
+      isAmbientCrowd: true,
+      lines,
+      lineIdx: seedIdx % lines.length,
+      position: rig.root.position,
+      alive: true,
+      radius: 0.9,
+      interactRadius: 3.1,
+      yaw: nextRnd() * Math.PI * 2,
+      animTime: nextRnd() * 12,
+      pose: 'idle',
+      moveSpeed: 0,
+      waypoints: waypoints || null,
+      wpIndex: waypoints ? (seedIdx % waypoints.length) : 0,
+      homeX,
+      homeZ,
+      wanderR: wanderR || 8,
+      targetX: startX,
+      targetZ: startZ,
+      baseSpeed: speed || (isGuard ? 2.15 : 1.65),
+      pauseTimer: nextRnd() * 3.5,
+      talkingTimer: 0,
+      update(dt, playerPos) {
+        if (!playerPos) return;
+        const dxp = playerPos.x - this.position.x;
+        const dzp = playerPos.z - this.position.z;
+        const d2 = dxp * dxp + dzp * dzp;
+        if (d2 > 220 * 220) {
+          this.rig.root.visible = false;
+          return;
+        }
+        this.rig.root.visible = true;
+        if (d2 > 145 * 145) return;
+
+        dt = clamp(dt || 0, 0, 0.05);
+        this.animTime += dt;
+        if (this.talkingTimer > 0) this.talkingTimer = Math.max(0, this.talkingTimer - dt);
+
+        // If Nader approaches closely, stop and greet/turn toward him naturally
+        if (d2 < 4.4 * 4.4) {
+          this.moveSpeed = 0;
+          this.pose = this.talkingTimer > 0 ? 'interact' : 'idle';
+          faceTowards(this.rig, playerPos, dt, 6.5);
+          groundSnap(this.position, terrain);
+          animateRig(this.rig, dt, setAnimState(this.animTime, this.pose, 0));
+          return;
+        }
+
+        if (this.pauseTimer > 0) {
+          this.pauseTimer -= dt;
+          this.moveSpeed = 0;
+          this.pose = 'idle';
+          groundSnap(this.position, terrain);
+          animateRig(this.rig, dt, setAnimState(this.animTime, 'idle', 0));
+          if (this.pauseTimer <= 0) {
+            if (this.waypoints && this.waypoints.length > 1) {
+              this.wpIndex = (this.wpIndex + 1) % this.waypoints.length;
+              this.targetX = this.waypoints[this.wpIndex][0];
+              this.targetZ = this.waypoints[this.wpIndex][1];
+            } else {
+              const a = nextRnd() * Math.PI * 2;
+              const r = (0.25 + nextRnd() * 0.75) * this.wanderR;
+              this.targetX = this.homeX + Math.cos(a) * r;
+              this.targetZ = this.homeZ + Math.sin(a) * r;
+            }
+          }
+          return;
+        }
+
+        _kbsCrowdTarget.set(this.targetX, this.position.y, this.targetZ);
+        const rem = moveTowards(this.position, _kbsCrowdTarget, this.baseSpeed, dt);
+        faceTowards(this.rig, _kbsCrowdTarget, dt, 5.5);
+        groundSnap(this.position, terrain);
+        if (rem < 0.45) {
+          this.moveSpeed = 0;
+          this.pose = 'idle';
+          this.pauseTimer = isGuard ? (2.0 + nextRnd() * 2.5) : (2.8 + nextRnd() * 4.5);
+        } else {
+          this.moveSpeed = this.baseSpeed;
+          this.pose = 'walk';
+        }
+        animateRig(this.rig, dt, setAnimState(this.animTime, this.pose, this.moveSpeed));
+      }
+    };
+    return npc;
+  }
+
+  function populateKingdomCrowds() {
+    let idx = 1;
+    const addPatrol = (kingdom, nameKey, rigType, isGuard, pts, speed) => {
+      npcs.push(createCrowdNpc({
+        id: `crowd_${kingdom}_${idx}`,
+        nameKey, rigType, kingdom, isGuard,
+        waypoints: pts, homeX: pts[0][0], homeZ: pts[0][1],
+        speed, seedIdx: idx++
+      }));
+    };
+    const addWanderer = (kingdom, nameKey, rigType, isGuard, x, z, r, speed) => {
+      npcs.push(createCrowdNpc({
+        id: `crowd_${kingdom}_${idx}`,
+        nameKey, rigType, kingdom, isGuard,
+        waypoints: null, homeX: x, homeZ: z, wanderR: r,
+        speed, seedIdx: idx++
+      }));
+    };
+
+    const G = 'nader';
+    const C = 'rayan';
+    const S = 'lian';
+    const E = 'abu_salim';
+
+    // 1. VARION — Citadel of Guardians (640, -1280) + Frost-Ember Outpost (240, -980)
+    addPatrol('varion', 'npc_varion_guard', G, true, [[634,-1250],[646,-1250],[646,-1272],[634,-1272]], 2.1);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[631,-1264],[631,-1288],[638,-1288],[638,-1264]], 2.0);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[656,-1268],[656,-1294],[646,-1294],[646,-1268]], 2.0);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[637,-1296],[643,-1296],[643,-1304],[637,-1304]], 1.8);
+    addWanderer('varion', 'npc_varion_citizen', C, false, 636, -1278, 6, 1.5);
+    addWanderer('varion', 'npc_varion_citizen', S, false, 648, -1278, 8, 1.6);
+    addWanderer('varion', 'npc_varion_citizen', E, false, 640, -1266, 7, 1.4);
+    addWanderer('varion', 'npc_varion_citizen', C, false, 640, -1298, 5, 1.4);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[234,-968],[246,-968],[246,-984],[234,-984]], 2.0);
+    addWanderer('varion', 'npc_varion_citizen', C, false, 236, -980, 7, 1.5);
+    addWanderer('varion', 'npc_varion_citizen', S, false, 246, -976, 7, 1.5);
+
+    // 2. ZAHIR — Sunken Sun-City (1280, 620) + Oasis of Mirrors (1120, 320)
+    addPatrol('zahir', 'npc_zahir_guard', G, true, [[1273,646],[1287,646],[1287,624],[1273,624]], 2.1);
+    addPatrol('zahir', 'npc_zahir_guard', G, true, [[1268,630],[1268,604],[1276,604],[1276,630]], 2.0);
+    addPatrol('zahir', 'npc_zahir_guard', G, true, [[1292,630],[1292,604],[1284,604],[1284,630]], 2.0);
+    addPatrol('zahir', 'npc_zahir_guard', G, true, [[1276,602],[1284,602],[1284,595],[1276,595]], 1.8);
+    addWanderer('zahir', 'npc_zahir_merchant', E, false, 1258, 622, 6, 1.4);
+    addWanderer('zahir', 'npc_zahir_merchant', C, false, 1302, 622, 6, 1.5);
+    addWanderer('zahir', 'npc_zahir_merchant', S, false, 1280, 632, 9, 1.6);
+    addWanderer('zahir', 'npc_zahir_merchant', E, false, 1280, 612, 8, 1.4);
+    addPatrol('zahir', 'npc_zahir_guard', G, true, [[1114,332],[1126,332],[1126,316],[1114,316]], 2.0);
+    addWanderer('zahir', 'npc_zahir_merchant', E, false, 1116, 322, 7, 1.5);
+    addWanderer('zahir', 'npc_zahir_merchant', S, false, 1126, 320, 7, 1.5);
+
+    // 3. MIRAVEL — Blue-Flame Harbor (-1080, 1140)
+    addPatrol('miravel', 'npc_miravel_guard', G, true, [[-1082,1118],[-1070,1118],[-1070,1138],[-1082,1138]], 2.1);
+    addPatrol('miravel', 'npc_miravel_guard', G, true, [[-1092,1132],[-1064,1132],[-1064,1152],[-1092,1152]], 2.0);
+    addPatrol('miravel', 'npc_miravel_guard', G, true, [[-1098,1134],[-1098,1146],[-1088,1146],[-1088,1134]], 1.9);
+    addWanderer('miravel', 'npc_miravel_sailor', C, false, -1072, 1146, 9, 1.7);
+    addWanderer('miravel', 'npc_miravel_sailor', S, false, -1062, 1136, 8, 1.6);
+    addWanderer('miravel', 'npc_miravel_sailor', C, false, -1084, 1152, 8, 1.6);
+    addWanderer('miravel', 'npc_miravel_sailor', E, false, -1076, 1126, 7, 1.4);
+    addWanderer('miravel', 'npc_miravel_sailor', S, false, -1102, 1138, 6, 1.5);
+
+    // 4. ARCADIA — Celestial Marble Capital (0, -60) + Spire (100, -120) + Archive (-180, 140)
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[-8,-40],[8,-40],[8,-80],[-8,-80]], 2.2);
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[-20,-66],[20,-66],[20,-54],[-20,-54]], 2.1);
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[-6,-96],[6,-96],[6,-112],[-6,-112]], 2.0);
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[26,-68],[66,-96],[84,-108],[46,-82]], 2.2);
+    addWanderer('arcadia', 'npc_arcadia_scholar', E, false, -12, -52, 7, 1.4);
+    addWanderer('arcadia', 'npc_arcadia_scholar', E, false, 12, -52, 7, 1.4);
+    addWanderer('arcadia', 'npc_arcadia_scholar', S, false, -10, -72, 8, 1.5);
+    addWanderer('arcadia', 'npc_arcadia_scholar', E, false, 10, -72, 8, 1.4);
+    addWanderer('arcadia', 'npc_arcadia_scholar', C, false, 0, -104, 6, 1.4);
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[94,-114],[106,-114],[106,-126],[94,-126]], 2.0);
+    addWanderer('arcadia', 'npc_arcadia_scholar', E, false, 100, -118, 7, 1.4);
+    addPatrol('arcadia', 'npc_arcadia_sentinel', G, true, [[-186,148],[-174,148],[-174,134],[-186,134]], 1.9);
+    addWanderer('arcadia', 'npc_arcadia_scholar', E, false, -180, 140, 7, 1.4);
+
+    // 5. ELORA — Ash Village (-1220, -340) + Clocktower (-1040, 120) + Memory Library (-860, 390)
+    addPatrol('elora', 'npc_elora_villager', G, true, [[-1230,-326],[-1208,-326],[-1208,-352],[-1230,-352]], 1.9);
+    addWanderer('elora', 'npc_elora_villager', C, false, -1214, -334, 9, 1.5);
+    addWanderer('elora', 'npc_elora_villager', S, false, -1228, -346, 9, 1.6);
+    addWanderer('elora', 'npc_elora_villager', E, false, -1216, -354, 8, 1.4);
+    addWanderer('elora', 'npc_elora_villager', C, false, -1232, -330, 8, 1.5);
+
+    // Clocktower courtyard keepers & guards (clear of central piers r < 8)
+    addPatrol('elora', 'npc_elora_keeper', G, true, [[-1050,130],[-1030,130],[-1030,110],[-1050,110]], 1.9);
+    addWanderer('elora', 'npc_elora_keeper', E, false, -1040, 134, 6, 1.4);
+    addWanderer('elora', 'npc_elora_keeper', S, false, -1028, 122, 6, 1.5);
+    addWanderer('elora', 'npc_elora_keeper', C, false, -1050, 118, 5, 1.4);
+
+    // Library of Memories scholars (inside rotunda & at southern portico)
+    addPatrol('elora', 'npc_elora_scholar', E, false, [[-869,390],[-860,381],[-851,390],[-860,399]], 1.45);
+    addWanderer('elora', 'npc_elora_scholar', E, false, -854, 386, 4.5, 1.3);
+    addWanderer('elora', 'npc_elora_scholar', S, false, -866, 395, 4.5, 1.35);
+    addWanderer('elora', 'npc_elora_scholar', E, false, -860, 410, 5.5, 1.4);
+    addPatrol('elora', 'npc_elora_keeper', G, true, [[-867,412],[-853,412],[-853,418],[-867,418]], 1.8);
+  }
+  populateKingdomCrowds();
+  // KBS_KINGDOM_CROWD_V1_END
+
   function nearestNpc(playerPos, eyeY, range) {
     SCRATCH_NPC.set(playerPos.x, eyeY, playerPos.z);
     let best = null;
@@ -469,6 +774,18 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   }
 
   function interactNpc(npc) {
+    // KBS_CROWD_INTERACT_V1
+    if (npc && npc.isAmbientCrowd) {
+      const line = npc.lines[npc.lineIdx % npc.lines.length];
+      npc.lineIdx = (npc.lineIdx + 1) % npc.lines.length;
+      npc.pauseTimer = 4.5;
+      npc.talkingTimer = 3.2;
+      if (typeof onToast === 'function') {
+        onToast(`${t(npc.nameKey)}: «${line}»`, 4200);
+      }
+      return { type: 'ambient', id: npc.id };
+    }
+    // KBS_CROWD_INTERACT_V1_END
     if (!npc) return;
     if (npc.id === 'rayan_workshop' && !rayanActive) {
       rayanActive = true;
@@ -476,6 +793,35 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
       npc.rig.root.visible = false;
     }
     if (onToast) onToast(t(npc.nameKey));
+  }
+
+  function warpCompanion(comp, x, z, active) {
+    if (!comp || !active) return;
+    comp.position.set(x, 0, z);
+    groundSnap(comp.position, terrain);
+    comp.velocity.set(0, 0, 0);
+    comp.moveSpeed = 0;
+    comp.pose = 'idle';
+    comp.state = 'follow';
+    if (comp.rig && comp.rig.root) {
+      comp.rig.root.visible = true;
+      comp.rig.root.position.copy(comp.position);
+    }
+  }
+
+  // Warp active companions beside the player after fast travel (keeps formation offsets).
+  function warpCompanionsTo(x, z, yaw) {
+    const c = Math.cos(yaw || 0), s = Math.sin(yaw || 0);
+    if (rayanActive) {
+      const ox = rayan.offset.x * c - rayan.offset.z * s;
+      const oz = rayan.offset.x * s + rayan.offset.z * c;
+      warpCompanion(rayan, x + ox, z + oz, true);
+    }
+    if (lianActive) {
+      const ox = lian.offset.x * c - lian.offset.z * s;
+      const oz = lian.offset.x * s + lian.offset.z * c;
+      warpCompanion(lian, x + ox, z + oz, true);
+    }
   }
 
   function update(dt, player, input) {
@@ -498,7 +844,7 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
 
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
-      if (npc && npc.rig && npc.rig.root && npc.rig.root.visible && typeof npc.update === 'function') {
+      if (npc && npc.rig && npc.rig.root && (npc.rig.root.visible || npc.isAmbientCrowd) && typeof npc.update === 'function') {
         npc.update(dt, player.pos);
       }
     }
@@ -542,6 +888,12 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   }
 
   function dispose() {
+    // KBS_CROWD_DISPOSE_V1
+    for (let i = 0; i < _kbsCrowdOwnedMats.length; i++) {
+      _kbsCrowdOwnedMats[i].dispose();
+    }
+    _kbsCrowdOwnedMats.length = 0;
+    // KBS_CROWD_DISPOSE_V1_END
     for (let i = 0; i < companions.length; i++) disposeRig(companions[i].rig);
     for (let i = 0; i < npcs.length; i++) disposeRig(npcs[i].rig);
     for (let i = 0; i < enemies.length; i++) disposeRig(enemies[i].rig);
@@ -553,6 +905,7 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   return {
     companions, npcs, enemies,
     nearestNpc, interactNpc, speak, update, getStats, dispose,
+    warpCompanionsTo,
     get currentPrompt() { return currentPrompt; }
   };
 }

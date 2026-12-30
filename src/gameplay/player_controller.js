@@ -1,5 +1,5 @@
 // ============================================================================
-// src/gameplay/player_controller.js — Third-Person Player Controller
+// src/gameplay/player_controller.js ??? Third-Person Player Controller
 // Fixed-60Hz locomotion, capsule-vs-AABB sliding with step-up and slope limits,
 // buoyancy, spring-arm camera with AABB pull-in, and procedural skiff sailing.
 // Zero per-frame allocations in update loops.
@@ -139,11 +139,86 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     player.onGround = true;
   }
 
+  // Instant, safe fast-travel: pre-warms chunks, cancels sailing/combat/motion,
+  // and snaps player, avatar and spring-arm camera to solid ground at (x, z, yaw).
+  function teleportTo(x, z, yaw) {
+    if (terrain && typeof terrain.prewarmAt === 'function') terrain.prewarmAt(x, z);
+    if (player.sailing) setSailing(false);
+
+    // Cancel transient combat / movement state before landing.
+    player.attack = null;
+    player.dodgeTimer = 0;
+    player.dodgeCooldown = 0;
+    player.parryTimer = 0;
+    player.parryWindow = 0;
+    player.invulnTimer = 0;
+    player.hitStop = 0;
+    player.hurtTimer = 0;
+    player.interactCooldown = 0;
+    player.lockOn = false;
+    player.lockTarget = null;
+    player.camShake = 0;
+    player.vel.set(0, 0, 0);
+    player.moveSpeed = 0;
+    player.pose = 'idle';
+
+    const ground = terrain.heightAt(x, z);
+    player.pos.x = x;
+    player.pos.z = z;
+    player.feetY = ground;
+    player.pos.y = player.feetY + PHYSICS.eyeHeight;
+    player.onGround = true;
+    player.inWater = false;
+    player.wasOnGround = true;
+
+    if (Number.isFinite(yaw)) {
+      player.yaw = yaw;
+      player.camYaw = yaw;
+      player.lastMoveDir.set(Math.sin(yaw), 0, -Math.cos(yaw));
+    }
+    player.pitch = 0;
+    player.camPitch = 0;
+
+    if (player.avatar) {
+      player.avatar.position.set(player.pos.x, player.feetY, player.pos.z);
+      if (player.rig) {
+        setRigFacing(player.rig, Math.atan2(Math.sin(player.yaw), -Math.cos(player.yaw)), 1, 999);
+      }
+    }
+    if (player.skiff) {
+      player.skiff.visible = false;
+      player.skiff.position.set(player.pos.x, WORLD.seaLevel, player.pos.z);
+    }
+    resetCameraToPlayer();
+  }
+
+  // Snap the spring-arm camera directly to the player (no cross-map spring whip).
+  function resetCameraToPlayer() {
+    player.camYaw = player.yaw;
+    player.camPitch = player.pitch;
+    player.camDistance = CAMERA.distance;
+    player.camShake = 0;
+    const cp = Math.cos(player.pitch);
+    const sp = Math.sin(player.pitch);
+    SCRATCH_FWD.set(Math.sin(player.yaw) * cp, sp, -Math.cos(player.yaw) * cp).normalize();
+    SCRATCH_RIGHT.set(Math.cos(player.yaw), 0, Math.sin(player.yaw));
+    SCRATCH_CAM_PIVOT.set(player.pos.x, (player.feetY + CAMERA.height - (player.crouchBlend || 0) * 0.68), player.pos.z);
+    SCRATCH_CAM_POS.copy(SCRATCH_CAM_PIVOT)
+      .addScaledVector(SCRATCH_FWD, -player.camDistance)
+      .addScaledVector(SCRATCH_RIGHT, CAMERA.shoulderOffset);
+    SCRATCH_CAM_POS.y += 0.35;
+    const minY = terrain.heightAt(SCRATCH_CAM_PIVOT.x, SCRATCH_CAM_PIVOT.z) + 1.1;
+    if (SCRATCH_CAM_POS.y < minY) SCRATCH_CAM_POS.y = minY;
+    camera.position.copy(SCRATCH_CAM_POS);
+    SCRATCH_LOOK.copy(SCRATCH_CAM_PIVOT).addScaledVector(SCRATCH_FWD, 18);
+    camera.lookAt(SCRATCH_LOOK);
+  }
+
   function canOccupy(x, feetY, z, colliderScratch) {
     const r = player.radius;
     const h = player.height;
     const ground = terrain.heightAt(x, z);
-    if (ground > feetY + PHYSICS.stepHeight + 0.35 && player.onGround) return false;
+    if (ground > feetY + PHYSICS.stepHeight + 1.45 && player.onGround) return false;
     if (!spatialHash3D) return true;
     const list = spatialHash3D.queryBox(
       x - r - 0.5, feetY + PHYSICS.stepHeight * 0.6, z - r - 0.5,
@@ -374,8 +449,53 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     const moveY = input.moveY !== undefined ? input.moveY
       : ((input.heldAction?.(ACTIONS.moveForward) ? 1 : 0) - (input.heldAction?.(ACTIONS.moveBackward) ? 1 : 0));
     const sprintHeld = input.heldAction ? input.heldAction(ACTIONS.sprint) : !!input.sprint;
-    const crouchHeld = input.heldAction ? input.heldAction(ACTIONS.crouch) : !!input.crouch;
+    const crouchInput = input.heldAction ? input.heldAction(ACTIONS.crouch) : !!input.crouch;
     const jumpPressed = input.pressedAction ? input.pressedAction(ACTIONS.jump) : !!input.jumpPressed;
+    // KBS_CROUCH_V1: quick tap toggles crouch (C), hold keeps crouch (Ctrl/C), with ceiling check
+    if (player._kbsCrouchInit === undefined) {
+      player._kbsCrouchInit = true;
+      player.crouchToggled = false;
+      player._crouchPrev = false;
+      player._crouchHoldTime = 0;
+      player.crouching = false;
+      player.crouchBlend = 0;
+    }
+    if (crouchInput) {
+      if (!player._crouchPrev) player._crouchHoldTime = 0;
+      player._crouchHoldTime += dt;
+    } else if (player._crouchPrev) {
+      if (player._crouchHoldTime < 0.30) player.crouchToggled = !player.crouchToggled;
+      else player.crouchToggled = false;
+      player._crouchHoldTime = 0;
+    }
+    player._crouchPrev = crouchInput;
+    if (player.crouchToggled && !player.inWater && (jumpPressed || (sprintHeld && (moveX !== 0 || moveY !== 0)))) {
+      player.crouchToggled = false;
+    }
+    let crouchHeld = (crouchInput || player.crouchToggled) && !player.sailing && !player.inWater;
+    let _kbsCeilingBlocked = false;
+    if (!crouchHeld && player.crouching && spatialHash3D && !player.inWater) {
+      const standH = PHYSICS.playerHeight;
+      const cr = player.radius * 0.85;
+      const ceilList = spatialHash3D.queryBox(
+        player.pos.x - cr, player.feetY + standH * 0.52, player.pos.z - cr,
+        player.pos.x + cr, player.feetY + standH - 0.05, player.pos.z + cr,
+        scratchColliders
+      );
+      for (let i = 0; i < ceilList.length; i++) {
+        const c = ceilList[i];
+        if (!c || c.active === false) continue;
+        if (player.feetY + standH * 0.52 < c.maxY && player.feetY + standH > c.minY &&
+            c.minY > player.feetY + PHYSICS.stepHeight) {
+          crouchHeld = true;
+          _kbsCeilingBlocked = true;
+          break;
+        }
+      }
+    }
+    player.crouching = crouchHeld;
+    player.crouchBlend = lerp(player.crouchBlend, crouchHeld ? 1 : 0, clamp(dt * 12, 0, 1));
+    player.height = lerp(PHYSICS.playerHeight, PHYSICS.playerHeight * 0.56, player.crouchBlend);
 
     // Lock-on camera orbit
     if (player.lockOn && player.lockTarget && player.lockTarget.alive !== false) {
@@ -462,61 +582,47 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
         player.vel.x *= friction;
         player.vel.z *= friction;
       }
-      if (jumpPressed && player.onGround && !player.inWater && !player.attack) {
+      if (jumpPressed && player.onGround && !player.inWater && !player.attack && !_kbsCeilingBlocked) {
         player.vel.y = PHYSICS.jumpVelocity;
         player.onGround = false;
       }
     }
 
     // Horizontal integration with generous slope limit, contour sliding & step-up.
-    const nx = player.pos.x + player.vel.x * dt;
-    const nz = player.pos.z + player.vel.z * dt;
-    const slope = sampleSlope(nx, nz);
-    const stepDx = nx - player.pos.x;
-    const stepDz = nz - player.pos.z;
-    const uphillDot = stepDx * slope.gx + stepDz * slope.gz;
-    // Downhill traversal is always permitted (gravity assists); only steep uphill is resisted.
-    const slopeOk = !player.onGround || player.inWater || uphillDot <= 0.0001 ||
-      slope.cos >= SLOPE_MIN_COS;
-    if (slopeOk && canOccupy(nx, player.feetY, nz, scratchColliders)) {
-      player.pos.x = nx;
-      player.pos.z = nz;
-    } else {
-      const stepped = slopeOk ? tryAutoStep(nx, nz, scratchColliders) : null;
-      if (stepped !== null && canOccupy(nx, stepped, nz, scratchColliders)) {
-        player.pos.x = nx;
-        player.pos.z = nz;
-        player.feetY = stepped;
-        player.pos.y = player.feetY + PHYSICS.eyeHeight;
-      } else if (slopeOk && canOccupy(nx, player.feetY, player.pos.z, scratchColliders)) {
-        player.pos.x = nx;
-        player.vel.z = 0;
-      } else if (slopeOk && canOccupy(player.pos.x, player.feetY, nz, scratchColliders)) {
-        player.pos.z = nz;
-        player.vel.x = 0;
-      } else if (!slopeOk && (player.onGround || player.inWater)) {
-        // Smooth cliff slide: remove uphill velocity and add gentle downhill drift
-        // instead of abruptly stopping or snagging on hillside triangles.
-        const len = Math.hypot(slope.gx, slope.gz);
-        if (len > 1e-4) {
-          const ux = slope.gx / len;
-          const uz = slope.gz / len;
-          const into = player.vel.x * ux + player.vel.z * uz;
-          if (into > 0) {
-            player.vel.x -= ux * into;
-            player.vel.z -= uz * into;
-            player.vel.x *= 0.45;
-            player.vel.z *= 0.45;
-          }
-          player.vel.x -= ux * 2.4 * dt;
-          player.vel.z -= uz * 2.4 * dt;
-        } else {
-          player.vel.x = 0;
-          player.vel.z = 0;
-        }
+    // Sub-step long moves (sprint/dodge) to avoid tunneling through steep walls.
+    const totalDx = player.vel.x * dt;
+    const totalDz = player.vel.z * dt;
+    const moveDist = Math.hypot(totalDx, totalDz);
+    const maxStep = 0.55;
+    const steps = Math.max(1, Math.ceil(moveDist / maxStep));
+    const stepDt = dt / steps;
+    for (let si = 0; si < steps; si++) {
+      const nx = player.pos.x + totalDx / steps;
+      const nz = player.pos.z + totalDz / steps;
+      const slope = sampleSlope(nx, nz);
+      const stepDx = nx - player.pos.x;
+      const stepDz = nz - player.pos.z;
+      const uphillDot = stepDx * slope.gx + stepDz * slope.gz;
+      const slopeOk = !player.onGround || player.inWater || uphillDot <= 0.0001 || slope.cos >= SLOPE_MIN_COS;
+      if (slopeOk && canOccupy(nx, player.feetY, nz, scratchColliders)) {
+        player.pos.x = nx; player.pos.z = nz;
       } else {
-        player.vel.x = 0;
-        player.vel.z = 0;
+        const stepped = slopeOk ? tryAutoStep(nx, nz, scratchColliders) : null;
+        if (stepped !== null && canOccupy(nx, stepped, nz, scratchColliders)) {
+          player.pos.x = nx; player.pos.z = nz; player.feetY = stepped; player.pos.y = player.feetY + PHYSICS.eyeHeight;
+        } else if (slopeOk && canOccupy(nx, player.feetY, player.pos.z, scratchColliders)) {
+          player.pos.x = nx; player.vel.z = 0;
+        } else if (slopeOk && canOccupy(player.pos.x, player.feetY, nz, scratchColliders)) {
+          player.pos.z = nz; player.vel.x = 0;
+        } else if (!slopeOk && (player.onGround || player.inWater)) {
+          const len = Math.hypot(slope.gx, slope.gz);
+          if (len > 1e-4) {
+            const ux = slope.gx / len, uz = slope.gz / len;
+            const into = player.vel.x * ux + player.vel.z * uz;
+            if (into > 0) { player.vel.x -= ux * into; player.vel.z -= uz * into; player.vel.x *= 0.45; player.vel.z *= 0.45; }
+            player.vel.x -= ux * 2.4 * stepDt; player.vel.z -= uz * 2.4 * stepDt;
+          } else { player.vel.x = 0; player.vel.z = 0; }
+        } else { player.vel.x = 0; player.vel.z = 0; break; }
       }
     }
     const pushed = resolveColliders(player.pos.x, player.feetY, player.pos.z, scratchColliders);
@@ -527,7 +633,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       player.vel.z *= 0.85;
     }
 
-    // Vertical / buoyancy — include walkable bridge/ramp collider tops as floor.
+    // Vertical / buoyancy ??? include walkable bridge/ramp collider tops as floor.
     let ground = terrain.heightAt(player.pos.x, player.pos.z);
     if (spatialHash3D) {
       const rFloor = player.radius * 0.7;
@@ -590,9 +696,17 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
         player.onGround = false;
       }
     }
-    if (player.feetY < ground) player.feetY = ground;
-
-    player.pos.y = player.feetY + (crouchHeld ? PHYSICS.playerHeight * 0.62 : PHYSICS.eyeHeight);
+    // Hard clamp to exact rendered surface (never sink into slopes/roads).
+    const exactGround = (typeof terrain.heightAtExact === 'function')
+      ? terrain.heightAtExact(player.pos.x, player.pos.z)
+      : ground;
+    const finalGround = exactGround > ground ? exactGround : ground;
+    if (player.feetY < finalGround) {
+      player.feetY = finalGround;
+      if (player.vel.y < 0) player.vel.y = 0;
+      player.onGround = true;
+    }
+    player.pos.y = player.feetY + lerp(PHYSICS.eyeHeight, PHYSICS.playerHeight * 0.56, player.crouchBlend);
     player.moveSpeed = Math.hypot(player.vel.x, player.vel.z);
     resolvePose();
     updateAvatar(dt);
@@ -633,6 +747,17 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     ANIM_STATE.inWater = player.inWater;
     ANIM_STATE.attackPhase = player.attack ? player.attack.phase : 0;
     animateRig(player.rig, dt, ANIM_STATE);
+    if (player.avatar._kbsBaseScaleX === undefined) {
+      player.avatar._kbsBaseScaleX = player.avatar.scale.x;
+      player.avatar._kbsBaseScaleY = player.avatar.scale.y;
+      player.avatar._kbsBaseScaleZ = player.avatar.scale.z;
+    }
+    const _cb = player.crouchBlend || 0;
+    player.avatar.scale.set(
+      player.avatar._kbsBaseScaleX * (1 + _cb * 0.08),
+      player.avatar._kbsBaseScaleY * (1 - _cb * 0.34),
+      player.avatar._kbsBaseScaleZ * (1 + _cb * 0.08)
+    );
   }
 
   // Segment-vs-AABB slab test: returns entry t in [0,1] or -1.
@@ -685,7 +810,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     const sp = Math.sin(player.pitch);
     SCRATCH_FWD.set(Math.sin(player.yaw) * cp, sp, -Math.cos(player.yaw) * cp).normalize();
     SCRATCH_RIGHT.set(Math.cos(player.yaw), 0, Math.sin(player.yaw));
-    SCRATCH_CAM_PIVOT.set(player.pos.x, player.feetY + CAMERA.height, player.pos.z);
+    SCRATCH_CAM_PIVOT.set(player.pos.x, (player.feetY + CAMERA.height - (player.crouchBlend || 0) * 0.68), player.pos.z);
     if (player.lockOn && player.lockTarget) {
       const tp = player.lockTarget.position || player.lockTarget.pos;
       SCRATCH_CAM_PIVOT.y = lerp(
@@ -777,6 +902,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     setRig,
     setSailing,
     snapToTerrain,
+    teleportTo,
     update,
     updateCamera,
     setLookDelta,

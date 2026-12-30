@@ -57,6 +57,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   const hash2D = spatialHash2D || null;
   const materials = textures.materials;
   const colliders = [];
+  const _kbsLandmarks = [];
+  const _kbsKeepCoords = [];
   const interactables = [];
   const landmarks = [];
   const campfires = [];
@@ -78,7 +80,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
   const state = {
     bellRung: false,
-    gateKeys: { first: false, second: false, third: false, fourth: false },
+    gateKeys: { first: true, second: true, third: true, fourth: true },
     sixthWorldClues: { elora: false, varion: false, zahir: false, miravel: false, arcadia: false },
     puzzles: {
       fiveEyed: { rings: [0, 0, 0], solved: false },
@@ -102,6 +104,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       walkable: meta.walkable === true,
       active: true
     };
+    // KBS_OPEN_GATES_V1: allow free entry through kingdom gates/barriers/seals
+    const _mk = String((meta && (meta.kind || meta.id || meta.gate || meta.label)) || '');
+    if ((meta && (meta.locked || meta.isGate || meta.gate)) || /gate|barrier|seal|door|portcullis|block/i.test(_mk)) {
+      collider.active = false;
+    }
     colliders.push(collider);
     insertCollider(collider);
     return collider;
@@ -144,6 +151,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   }
 
   function addLandmark(id, nameKey, x, y, z, kingdom) {
+    _kbsLandmarks.push({ id, nameKey, x, y, z, kingdom });
     landmarks.push({ id, nameKey, position: new THREE.Vector3(x, y, z), kingdom });
     state.discovered.add(id);
   }
@@ -628,6 +636,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   // Sanctuary Campfires (fast travel & rest points across all 5 kingdoms)
   // -------------------------------------------------------------------------
   function addCampfire(id, x, z, kingdom) {
+    _kbsKeepCoords.push({ x, z }); // campfire
     const g = terrain.heightAt(x, z);
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
@@ -658,6 +667,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   // Hidden Sixth World Clue Shards (شظايا العالم السادس) — 5.5
   // -------------------------------------------------------------------------
   function addSixthClue(kingdom, x, y, z, hintKey) {
+    _kbsKeepCoords.push({ x, z }); // clue
     const shard = new THREE.Mesh(new THREE.CylinderGeometry(0.0, 0.85, 2.2, 6), glowCyan);
     shard.position.set(x, y + 1.3, z);
     shard.rotation.z = 0.12;
@@ -1016,8 +1026,9 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       for (let i = 0; i < 3; i++) rings[i].rotation.z = puzzleState.rings[i] * (Math.PI / 2);
     };
     applyRings();
-    let resonanceStep = 0;
-    puzzles.push({
+    // KBS_FIVE_EYED_FIX_V1
+    let resonanceStep = puzzleState.solved ? 3 : 0;
+    const fiveEyedPuzzle = {
       id: 'five_eyed_resonance',
       archetype: 'Five-Eyed Rune Resonance',
       kingdom: 'elora',
@@ -1029,21 +1040,40 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         applyRings();
         for (const eye of eyes) eye.material = glowGold;
         state.gateKeys.first = true;
-        return t('q_mq02_obj2');
+        return {
+          type: 'puzzleSolved',
+          id: 'five_eyed_resonance',
+          targetId: 'five_eyed_portal',
+          message: t('q_mq02_obj2')
+        };
       }
-    });
-    addInteractable('five_eyed_portal', 'q_mq02_obj1', px, pg + 3, pz + 4.5, 4.0, () => {
+    };
+    puzzles.push(fiveEyedPuzzle);
+    addInteractable('five_eyed_portal', 'q_mq02_obj1', px, pg + 1.5, pz + 4.8, 7.0, () => {
+      if (puzzleState.solved) {
+        return {
+          type: 'puzzleSolved',
+          id: 'five_eyed_resonance',
+          targetId: 'five_eyed_portal',
+          alreadySolved: true,
+          message: 'تم فتح البوابة ذات العيون الخمس وحصلت على المفتاح الأول.'
+        };
+      }
       resonanceStep++;
       puzzleState.rings[0] = resonanceStep % 4;
       puzzleState.rings[1] = (resonanceStep + 1) % 4;
       puzzleState.rings[2] = (resonanceStep + 2) % 4;
       applyRings();
       if (resonanceStep >= 3) {
-        puzzleState.rings = [0, 0, 0];
-        applyRings();
-        return puzzles[0].solve();
+        return fiveEyedPuzzle.solve();
       }
-      return { type: 'puzzle', id: 'five_eyed_resonance', rings: puzzleState.rings.slice() };
+      return {
+        type: 'puzzle',
+        id: 'five_eyed_resonance',
+        targetId: 'five_eyed_portal',
+        rings: puzzleState.rings.slice(),
+        message: 'تم تدوير الحلقات الحجرية (' + resonanceStep + '/3) — اضغط [E] مجدداً.'
+      };
     });
 
     // Wide solid stone causeway bridge spanning the eastern cave rim:
@@ -1141,104 +1171,502 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   }
 
   function buildClocktowerAndLibrary() {
+    // --- Procedural PBR textures dedicated to Clocktower & Library of Memories ---
+    function makeEloraTex(kind, rx = 2, ry = 2) {
+      const S = 512;
+      const cCol = document.createElement('canvas'); cCol.width = S; cCol.height = S;
+      const ctx = cCol.getContext('2d');
+      const cBmp = document.createElement('canvas'); cBmp.width = S; cBmp.height = S;
+      const btx = cBmp.getContext('2d');
+      let seed = kind.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 4242) >>> 0;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+      if (kind === 'stone' || kind === 'plaza') {
+        const rows = kind === 'plaza' ? 8 : 10;
+        const cols = kind === 'plaza' ? 8 : 5;
+        ctx.fillStyle = '#252c36'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#282828'; btx.fillRect(0, 0, S, S);
+        const rh = S / rows, cw = S / cols;
+        for (let r = 0; r < rows; r++) {
+          const off = (r % 2) * (cw * 0.5);
+          for (let c = -1; c <= cols; c++) {
+            const x = c * cw + off + 3, y = r * rh + 3, w = cw - 6, h = rh - 6;
+            const d = Math.floor((rnd() - 0.5) * 24);
+            const br = kind === 'plaza' ? 112 : 104;
+            const bg = kind === 'plaza' ? 120 : 114;
+            const bb = kind === 'plaza' ? 132 : 126;
+            ctx.fillStyle = 'rgb(' + (br + d) + ',' + (bg + d) + ',' + (bb + d) + ')';
+            ctx.fillRect(x, y, w, h);
+            ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(x, y, w, 3);
+            ctx.fillStyle = 'rgba(0,0,0,0.20)'; ctx.fillRect(x, y + h - 3, w, 3);
+            if (rnd() < 0.25) {
+              ctx.fillStyle = 'rgba(58,92,72,0.18)';
+              ctx.fillRect(x, y + h - 10, w, 10);
+            }
+            const bv = 165 + Math.floor((rnd() - 0.5) * 40);
+            btx.fillStyle = 'rgb(' + bv + ',' + bv + ',' + bv + ')';
+            btx.fillRect(x + 1, y + 1, w - 2, h - 2);
+          }
+        }
+      } else if (kind === 'slate') {
+        ctx.fillStyle = '#1b2633'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#303030'; btx.fillRect(0, 0, S, S);
+        const rows = 12, cols = 10, rh = S / rows, cw = S / cols;
+        for (let r = 0; r < rows; r++) {
+          const off = (r % 2) * (cw * 0.5);
+          for (let c = -1; c <= cols; c++) {
+            const x = c * cw + off + 2, y = r * rh + 2;
+            const d = Math.floor((rnd() - 0.5) * 20);
+            ctx.fillStyle = 'rgb(' + (42 + d) + ',' + (62 + d) + ',' + (82 + d) + ')';
+            ctx.fillRect(x, y, cw - 4, rh - 4);
+            btx.fillStyle = '#c8c8c8'; btx.fillRect(x + 1, y + 1, cw - 6, rh - 6);
+          }
+        }
+      } else if (kind === 'books') {
+        // Rich oak bookcase filled with colorful leather-bound antique tomes
+        ctx.fillStyle = '#24140b'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#404040'; btx.fillRect(0, 0, S, S);
+        const shelves = 6, sh = S / shelves;
+        const spinePal = ['#7d2626', '#214063', '#27573d', '#6e4d23', '#4b2a5e', '#875e25', '#2a5a63', '#5c2c24'];
+        for (let s = 0; s < shelves; s++) {
+          const y0 = s * sh;
+          let bx = 8;
+          while (bx < S - 14) {
+            const bw = 12 + Math.floor(rnd() * 14);
+            const bh = sh * (0.62 + rnd() * 0.24);
+            const by = y0 + sh - 10 - bh;
+            ctx.fillStyle = spinePal[Math.floor(rnd() * spinePal.length)];
+            ctx.fillRect(bx, by, bw - 2, bh);
+            // Gold leaf spine bands
+            ctx.fillStyle = 'rgba(232,194,104,0.65)';
+            ctx.fillRect(bx + 1, by + 6, bw - 4, 2);
+            ctx.fillRect(bx + 1, by + bh - 10, bw - 4, 2);
+            btx.fillStyle = '#d4d4d4';
+            btx.fillRect(bx, by, bw - 2, bh);
+            bx += bw;
+          }
+          // Heavy carved oak shelf board
+          ctx.fillStyle = '#4e2f1a'; ctx.fillRect(0, y0 + sh - 10, S, 10);
+          ctx.fillStyle = 'rgba(255,215,160,0.12)'; ctx.fillRect(0, y0 + sh - 10, S, 2);
+          btx.fillStyle = '#ffffff'; btx.fillRect(0, y0 + sh - 10, S, 10);
+        }
+        // Vertical oak frame sides
+        ctx.fillStyle = '#422513';
+        ctx.fillRect(0, 0, 10, S); ctx.fillRect(S - 10, 0, 10, S);
+      } else if (kind === 'clockface') {
+        ctx.fillStyle = '#1b222c'; ctx.fillRect(0, 0, S, S);
+        const cx0 = S * 0.5, cy0 = S * 0.5, R = S * 0.45;
+        // Soft aged parchment dial (mid-tone so HDR bloom never blows it out)
+        const grad = ctx.createRadialGradient(cx0, cy0, R * 0.1, cx0, cy0, R);
+        grad.addColorStop(0, '#c8b896');
+        grad.addColorStop(0.85, '#9e8d6c');
+        grad.addColorStop(1, '#5e4f37');
+        ctx.fillStyle = grad;
+        ctx.beginPath(); ctx.arc(cx0, cy0, R, 0, Math.PI * 2); ctx.fill();
+        // Ornate brass rings
+        ctx.strokeStyle = '#c89e48'; ctx.lineWidth = 14;
+        ctx.beginPath(); ctx.arc(cx0, cy0, R - 4, 0, Math.PI * 2); ctx.stroke();
+        ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.arc(cx0, cy0, R * 0.72, 0, Math.PI * 2); ctx.stroke();
+        // 12 Roman numerals & ticks
+        const romans = ['XII','I','II','III','IV','V','VI','VII','VIII','IX','X','XI'];
+        ctx.fillStyle = '#1e1914';
+        ctx.font = 'bold 34px Georgia, serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 - Math.PI * 0.5;
+          ctx.fillText(romans[i], cx0 + Math.cos(a) * R * 0.83, cy0 + Math.sin(a) * R * 0.83);
+        }
+        for (let i = 0; i < 60; i++) {
+          const a = (i / 60) * Math.PI * 2;
+          ctx.strokeStyle = '#2c241b';
+          ctx.lineWidth = (i % 5 === 0) ? 4 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx0 + Math.cos(a) * R * 0.93, cy0 + Math.sin(a) * R * 0.93);
+          ctx.lineTo(cx0 + Math.cos(a) * R * (i % 5 === 0 ? 0.88 : 0.905), cy0 + Math.sin(a) * R * (i % 5 === 0 ? 0.88 : 0.905));
+          ctx.stroke();
+        }
+        btx.fillStyle = '#909090'; btx.fillRect(0, 0, S, S);
+      } else if (kind === 'libFloor') {
+        ctx.fillStyle = '#2d3745'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#606060'; btx.fillRect(0, 0, S, S);
+        const cells = 8, cs = S / cells;
+        for (let r = 0; r < cells; r++) {
+          for (let c = 0; c < cells; c++) {
+            const alt = (r + c) % 2 === 0;
+            ctx.fillStyle = alt ? '#8a919e' : '#535f70';
+            ctx.fillRect(c * cs + 2, r * cs + 2, cs - 4, cs - 4);
+            btx.fillStyle = '#c8c8c8';
+            btx.fillRect(c * cs + 2, r * cs + 2, cs - 4, cs - 4);
+          }
+        }
+        ctx.strokeStyle = 'rgba(218,180,96,0.35)'; ctx.lineWidth = 4;
+        ctx.strokeRect(8, 8, S - 16, S - 16);
+      }
+
+      const map = new THREE.CanvasTexture(cCol);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = map.wrapT = kind === 'clockface' ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+      map.repeat.set(rx, ry);
+      map.anisotropy = 8;
+      const bumpMap = new THREE.CanvasTexture(cBmp);
+      bumpMap.wrapS = bumpMap.wrapT = map.wrapS;
+      bumpMap.repeat.set(rx, ry);
+      bumpMap.anisotropy = 8;
+      return { map, bumpMap };
+    }
+
+    const tStone = makeEloraTex('stone', 2, 4);
+    const tPlaza = makeEloraTex('plaza', 8, 8);
+    const tSlate = makeEloraTex('slate', 3, 3);
+    const tBooks = makeEloraTex('books', 2, 2);
+    const tClock = makeEloraTex('clockface', 1, 1);
+    const tLibFl = makeEloraTex('libFloor', 7, 7);
+
+    const EM = {
+      stone:      new THREE.MeshStandardMaterial({ map: tStone.map, bumpMap: tStone.bumpMap, bumpScale: 0.32, roughness: 0.82, metalness: 0.08 }),
+      stoneTrim:  new THREE.MeshStandardMaterial({ map: tStone.map, bumpMap: tStone.bumpMap, bumpScale: 0.25, color: 0xbac4cf, roughness: 0.72, metalness: 0.14 }),
+      plaza:      new THREE.MeshStandardMaterial({ map: tPlaza.map, bumpMap: tPlaza.bumpMap, bumpScale: 0.22, roughness: 0.86, metalness: 0.06 }),
+      slate:      new THREE.MeshStandardMaterial({ map: tSlate.map, bumpMap: tSlate.bumpMap, bumpScale: 0.30, roughness: 0.68, metalness: 0.18 }),
+      brass:      new THREE.MeshStandardMaterial({ color: 0xcfa44a, emissive: 0x3b2606, emissiveIntensity: 0.25, roughness: 0.28, metalness: 0.82 }),
+      darkWood:   new THREE.MeshStandardMaterial({ color: 0x4a2d19, roughness: 0.85, metalness: 0.05 }),
+      books:      new THREE.MeshStandardMaterial({ map: tBooks.map, bumpMap: tBooks.bumpMap, bumpScale: 0.26, roughness: 0.78, metalness: 0.05 }),
+      clockFace:  new THREE.MeshStandardMaterial({ map: tClock.map, emissive: 0x705b38, emissiveIntensity: 0.38, roughness: 0.55, metalness: 0.1 }),
+      handDark:   new THREE.MeshStandardMaterial({ color: 0x1b1612, roughness: 0.35, metalness: 0.75 }),
+      libFloor:   new THREE.MeshStandardMaterial({ map: tLibFl.map, bumpMap: tLibFl.bumpMap, bumpScale: 0.18, roughness: 0.65, metalness: 0.12 }),
+      domeShell:  new THREE.MeshStandardMaterial({ color: 0x223d52, roughness: 0.42, metalness: 0.38, side: THREE.DoubleSide }),
+      amberGlow:  new THREE.MeshStandardMaterial({ color: 0xffc66b, emissive: 0xff8a24, emissiveIntensity: 1.9, roughness: 0.25 }),
+      runeBlue:   new THREE.MeshStandardMaterial({ color: 0x8ae8ff, emissive: 0x2cb8e8, emissiveIntensity: 1.8, roughness: 0.2 })
+    };
+
+    const gBox = new THREE.BoxGeometry(1, 1, 1);
+    const gCyl = new THREE.CylinderGeometry(1, 1, 1, 16);
+    const gOct = new THREE.OctahedronGeometry(1, 0);
+    const mk = (parent, geo, mat, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, cast = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.scale.set(sx, sy, sz);
+      if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    };
+
+    // =======================================================================
+    // A. GRAND CLOCKTOWER OF ELORA (-1040, 120)
+    // =======================================================================
     const cx = -1040, cz = 120, g = terrain.heightAt(cx, cz);
     addLandmark('clocktower', 'poi_clocktower', cx, g, cz, 'elora');
 
-    // Half-sunken stone belfry in a misty lake.
-    cylinder(cx, g + 18, cz, 5.2, 6.4, 48, materials.elora_monolith, { collide: true, segments: 14 });
-    cylinder(cx, g + 42.5, cz, 6.2, 5.8, 2.2, materials.elora_monolith, { collide: false, segments: 14 });
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(6.8, 11, 12), materials.elora_thatch);
-    roof.position.set(cx, g + 49, cz);
-    roof.castShadow = true;
-    roof.receiveShadow = true;
-    group.add(roof);
-    // Spiral ascent of stone steps & 5 bronze bells.
+    const ctRoot = new THREE.Group();
+    ctRoot.name = 'KBS_GrandClocktower';
+    group.add(ctRoot);
+
+    // Level circular stone plaza + ceremonial south runner toward fast travel (z=140)
+    mk(ctRoot, new THREE.CylinderGeometry(28, 28.8, 0.36, 40), EM.plaza, cx, g - 0.12, cz, 1, 1, 1, 0, 0, 0, false);
+    mk(ctRoot, gBox, EM.plaza, cx, g - 0.10, cz + 18, 9.5, 0.34, 24, 0, 0, 0, false);
+    const ctRing = new THREE.Mesh(new THREE.TorusGeometry(27.6, 0.32, 8, 56), EM.brass);
+    ctRing.rotation.x = Math.PI * 0.5;
+    ctRing.position.set(cx, g + 0.08, cz);
+    ctRoot.add(ctRing);
+
+    // Enterable vaulted ground foyer: 4 massive corner stone piers (wide 6.5m open arches on all 4 sides!)
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const px = cx + sx * 4.8, pz = cz + sz * 4.8;
+      mk(ctRoot, gBox, EM.stone, px, g + 4.5, pz, 3.0, 11.0, 3.0);
+      mk(ctRoot, gBox, EM.stoneTrim, px, g + 0.55, pz, 3.5, 1.3, 3.5);
+      mk(ctRoot, gBox, EM.stoneTrim, px, g + 9.2, pz, 3.4, 0.9, 3.4);
+      registerCollider(px - 1.5, g - 2, pz - 1.5, px + 1.5, g + 10, pz + 1.5, { kind: 'clocktower_pier' });
+    }
+    // Overhead vaulted arch lintels framing the 4 open ground portals
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 8.8, cz + 4.8, 12.6, 1.6, 2.8);
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 8.8, cz - 4.8, 12.6, 1.6, 2.8);
+    mk(ctRoot, gBox, EM.stoneTrim, cx + 4.8, g + 8.8, cz, 2.8, 1.6, 12.6);
+    mk(ctRoot, gBox, EM.stoneTrim, cx - 4.8, g + 8.8, cz, 2.8, 1.6, 12.6);
+
+    // Swinging brass pendulum hanging cleanly inside the open foyer ceiling
+    const pendPivot = new THREE.Group();
+    pendPivot.position.set(cx, g + 9.2, cz);
+    mk(pendPivot, gCyl, EM.brass, 0, -2.5, 0, 0.1, 4.8, 0.1);
+    mk(pendPivot, new THREE.CylinderGeometry(1.05, 1.05, 0.28, 20), EM.brass, 0, -5.0, 0, 1, 1, 1, Math.PI * 0.5, 0, 0);
+    ctRoot.add(pendPivot);
+    addPointLight(cx, g + 6.5, cz, 0xffcc80, 14, 28);
+
+    // Main square clocktower shaft (g+9.5 -> g+38) with stone belt cornices & corner buttresses
+    mk(ctRoot, gBox, EM.stone, cx, g + 23.5, cz, 10.6, 28.5, 10.6);
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 10.2, cz, 12.8, 1.4, 12.8);
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 24.5, cz, 11.8, 1.1, 11.8);
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 37.6, cz, 12.4, 1.5, 12.4);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      mk(ctRoot, gBox, EM.stoneTrim, cx + sx * 5.2, g + 23.5, cz + sz * 5.2, 1.4, 28.0, 1.4);
+    }
+
+    // 4 Illuminated Clock Faces (N, S, E, W) with live rotating golden hands!
+    const clockHands = [];
+    const dialGeo = new THREE.CylinderGeometry(3.6, 3.6, 0.28, 32);
+    const bezelGeo = new THREE.TorusGeometry(3.65, 0.22, 10, 36);
+    const faceDirs = [
+      { dx: 0, dz: 5.45, ry: 0 },
+      { dx: 0, dz: -5.45, ry: Math.PI },
+      { dx: 5.45, dz: 0, ry: Math.PI * 0.5 },
+      { dx: -5.45, dz: 0, ry: -Math.PI * 0.5 }
+    ];
+    for (const fd of faceDirs) {
+      const fg = new THREE.Group();
+      fg.position.set(cx + fd.dx, g + 31.2, cz + fd.dz);
+      fg.rotation.y = fd.ry;
+      const dial = new THREE.Mesh(dialGeo, EM.clockFace);
+      dial.rotation.x = Math.PI * 0.5;
+      fg.add(dial);
+      const bezel = new THREE.Mesh(bezelGeo, EM.brass);
+      bezel.position.z = 0.14;
+      fg.add(bezel);
+      const minPivot = new THREE.Group(); minPivot.position.z = 0.22;
+      mk(minPivot, gBox, EM.handDark, 0, 1.25, 0, 0.18, 2.5, 0.08, 0, 0, 0, false);
+      const hrPivot = new THREE.Group(); hrPivot.position.z = 0.27;
+      mk(hrPivot, gBox, EM.handDark, 0, 0.85, 0, 0.24, 1.7, 0.08, 0, 0, 0, false);
+      mk(fg, gCyl, EM.brass, 0, 0, 0.26, 0.28, 0.16, 0.28, Math.PI * 0.5, 0, 0, false);
+      fg.add(minPivot, hrPivot);
+      ctRoot.add(fg);
+      clockHands.push({ minPivot, hrPivot });
+    }
+
+    // Open upper belfry lantern & steep Gothic slate spire + golden finial
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      mk(ctRoot, gCyl, EM.stoneTrim, cx + sx * 3.8, g + 41.2, cz + sz * 3.8, 0.65, 6.2, 0.65);
+    }
+    mk(ctRoot, new THREE.CylinderGeometry(1.4, 2.2, 3.2, 16), EM.brass, cx, g + 41.5, cz, 1, 1, 1);
+    mk(ctRoot, gBox, EM.stoneTrim, cx, g + 44.6, cz, 10.6, 1.1, 10.6);
+    mk(ctRoot, new THREE.ConeGeometry(6.8, 13.5, 8), EM.slate, cx, g + 51.8, cz, 1, 1, 1, 0, Math.PI * 0.125, 0);
+    mk(ctRoot, gCyl, EM.brass, cx, g + 59.8, cz, 0.14, 3.2, 0.14);
+    mk(ctRoot, gOct, EM.amberGlow, cx, g + 61.5, cz, 0.55, 0.8, 0.55, 0, 0, 0, false);
+
+    // Entrance braziers framing the southern approach
+    for (const s of [-1, 1]) {
+      mk(ctRoot, gCyl, EM.stoneTrim, cx + s * 6.2, g + 1.1, cz + 12.5, 0.5, 2.4, 0.5);
+      mk(ctRoot, gOct, EM.amberGlow, cx + s * 6.2, g + 2.8, cz + 12.5, 0.5, 0.8, 0.5, 0, 0, 0, false);
+    }
+    signPlane(cx, g + 9.2, cz + 6.45, 5.0, 2.0, materials.clocktower);
+    addVolumetricCone(cx, g + 26, cz, 7.5, 46, 0xa8d8f0, 0.32, 7.7);
+
+    // Mystical Waterfall framed by a mossy stone grotto arch (hiding Elora's 6th World Clue)
+    const wfX = cx - 14.5, wfZ = cz + 3.5;
+    mk(ctRoot, gBox, EM.stone, wfX - 2.6, g + 6.5, wfZ + 2.6, 2.4, 15.0, 2.4, 0, Math.PI * 0.35, 0);
+    mk(ctRoot, gBox, EM.stone, wfX + 2.6, g + 6.5, wfZ - 2.6, 2.4, 15.0, 2.4, 0, Math.PI * 0.35, 0);
+    mk(ctRoot, gBox, EM.stoneTrim, wfX, g + 14.0, wfZ, 8.6, 2.0, 2.8, 0, Math.PI * 0.35, 0);
+    const waterfall = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.2, 14.5, 1, 4),
+      new THREE.MeshStandardMaterial({
+        color: 0x7fcfe8, emissive: 0x2a80a8, emissiveIntensity: 0.75,
+        transparent: true, opacity: 0.72, side: THREE.DoubleSide
+      })
+    );
+    waterfall.position.set(wfX, g + 7.2, wfZ);
+    waterfall.rotation.y = Math.PI * 0.35;
+    ctRoot.add(waterfall);
+
+    // 5 Reachable Ground-Level Bronze Bell Shrines around the Clocktower Courtyard!
+    // (Fixes the unreachable floating-steps bug while keeping bell_1..bell_5 quest logic 100% intact)
+    const bellAngles = [-0.25, -0.95, -1.65, -2.35, -3.0]; // Arc from East -> North -> West (South stays wide open!)
     const bells = [];
     for (let i = 0; i < 5; i++) {
-      const a = i * 1.15;
-      const sy = g + 6 + i * 7.2;
-      const sx = cx + Math.cos(a) * 7.4;
-      const sz = cz + Math.sin(a) * 7.4;
-      box(sx, sy, sz, 3.4, 0.45, 1.5, materials.elora_monolith, { rotY: -a, collide: false });
-      const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.05, 1.8, 10), materials.lantern_brass);
-      bell.position.set(sx, sy + 2.1, sz);
+      const a = bellAngles[i];
+      const bx0 = cx + Math.cos(a) * 16.5;
+      const bz0 = cz + Math.sin(a) * 16.5;
+      const bg0 = new THREE.Group();
+      bg0.position.set(bx0, g, bz0);
+      bg0.rotation.y = -a + Math.PI * 0.5;
+      // Stone plinth & timber/brass bell-yoke frame
+      mk(bg0, gBox, EM.stoneTrim, 0, 0.25, 0, 3.8, 0.5, 2.2);
+      mk(bg0, gBox, EM.darkWood, -1.4, 2.4, 0, 0.36, 4.4, 0.36);
+      mk(bg0, gBox, EM.darkWood,  1.4, 2.4, 0, 0.36, 4.4, 0.36);
+      mk(bg0, gBox, EM.darkWood, 0, 4.65, 0, 3.6, 0.42, 0.6);
+      mk(bg0, gBox, EM.slate, 0, 5.15, 0, 4.2, 0.5, 1.8);
+      const bell = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.48, 1.02, 1.75, 14),
+        i === 4 ? EM.brass : materials.lantern_brass
+      );
+      bell.position.set(0, 3.4, 0);
       bell.castShadow = true;
-      group.add(bell);
+      bg0.add(bell);
+      if (i === 4) {
+        // Subtle golden lantern marking the legendary 5th Bell
+        mk(bg0, gOct, EM.amberGlow, 0, 5.8, 0, 0.42, 0.65, 0.42, 0, 0, 0, false);
+      }
+      ctRoot.add(bg0);
       bells.push(bell);
+
       addInteractable(`bell_${i + 1}`, i === 4 ? 'hud_ring_bell' : 'hud_examine',
-        sx, sy + 1.6, sz, 3.4, () => {
-          bell.rotation.z = 0.42;
+        bx0, g + 1.8, bz0, 3.8, () => {
+          bell.rotation.z = 0.45;
           if (i === 4) {
             state.bellRung = true;
             state.gateKeys.second = true;
             waterfall.material.opacity = 0.22;
             waterfall.material.emissive.setHex(0xf2d79f);
-            waterfall.material.emissiveIntensity = 2.2;
-            addPointLight(cx - 14, g + 12, cz + 4, 0xf2d79f, 55, 70);
+            waterfall.material.emissiveIntensity = 1.8;
+            addPointLight(wfX, g + 6, wfZ, 0xf2d79f, 22, 42);
             return { type: 'fifthBell', bellRung: true, message: t('q_sq001_obj2') };
           }
           return { type: 'bell', index: i + 1 };
         });
     }
-    signPlane(cx, g + 4.2, cz + 6.5, 5.0, 2.0, materials.clocktower);
-    addVolumetricCone(cx, g + 26, cz, 7.5, 46, 0xa8d8f0, 0.5, 7.7);
 
-    // Waterfall hiding Elora's Sixth World Clue (revealed by the Fifth Bell).
-    const waterfall = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.5, 22, 1, 4),
-      new THREE.MeshStandardMaterial({
-        color: 0x7fcfe8, emissive: 0x2a80a8, emissiveIntensity: 0.9,
-        transparent: true, opacity: 0.72, side: THREE.DoubleSide
-      })
-    );
-    waterfall.position.set(cx - 14, g + 11, cz + 4);
-    waterfall.rotation.y = Math.PI * 0.35;
-    group.add(waterfall);
     animated.push((time) => {
+      pendPivot.rotation.z = Math.sin(time * 1.65) * 0.28;
+      for (let i = 0; i < clockHands.length; i++) {
+        clockHands[i].minPivot.rotation.z = -time * 0.14;
+        clockHands[i].hrPivot.rotation.z = -time * 0.012 - 0.8;
+      }
+      for (let i = 0; i < bells.length; i++) {
+        if (Math.abs(bells[i].rotation.z) > 0.002) bells[i].rotation.z *= 0.94;
+      }
       if (!state.bellRung) waterfall.material.opacity = 0.58 + Math.sin(time * 2.4) * 0.12;
     });
     addSixthClue('elora', cx - 17, terrain.heightAt(cx - 17, cz + 2), cz + 2, 'q_sq001_obj2');
     clues[clues.length - 1].requiresBell = true;
 
-    // Library of Memories: circular submerged rotunda with tiered bookshelves.
+    // =======================================================================
+    // B. GRAND LIBRARY OF MEMORIES (-860, 390)
+    // =======================================================================
     const lx = -860, lz = 390, lg = terrain.heightAt(lx, lz);
     addLandmark('memory_library', 'poi_memory_library', lx, lg, lz, 'elora');
-    const floor = new THREE.Mesh(new THREE.CylinderGeometry(17, 17, 0.9, 24), materials.arcadia_marble);
-    floor.position.set(lx, lg + 0.45, lz);
-    floor.receiveShadow = true;
-    group.add(floor);
+
+    const libRoot = new THREE.Group();
+    libRoot.name = 'KBS_GrandMemoryLibrary';
+    group.add(libRoot);
+
+    // Level circular tiled marble-slate floor & approach runner from fast travel (z=414)
+    mk(libRoot, new THREE.CylinderGeometry(28, 28.8, 0.36, 44), EM.plaza, lx, lg - 0.14, lz, 1, 1, 1, 0, 0, 0, false);
+    mk(libRoot, new THREE.CylinderGeometry(18.2, 18.6, 0.38, 36), EM.libFloor, lx, lg - 0.06, lz, 1, 1, 1, 0, 0, 0, false);
+    mk(libRoot, gBox, EM.libFloor, lx, lg - 0.08, lz + 21, 10.5, 0.34, 16, 0, 0, 0, false);
+    const libTrimRing = new THREE.Mesh(new THREE.TorusGeometry(18.3, 0.28, 8, 56), EM.brass);
+    libTrimRing.rotation.x = Math.PI * 0.5;
+    libTrimRing.position.set(lx, lg + 0.12, lz);
+    libRoot.add(libTrimRing);
+
+    // Grand Southern Entrance Portico facing Fast Travel (z=414) — wide 10m open archway!
+    for (const s of [-1, 1]) {
+      const ex = lx + s * 5.4, ez = lz + 17.8;
+      mk(libRoot, gCyl, EM.stoneTrim, ex, lg + 6.5, ez, 0.95, 13.0, 0.95);
+      mk(libRoot, gBox, EM.brass, ex, lg + 0.55, ez, 2.4, 1.1, 2.4);
+      mk(libRoot, gBox, EM.brass, ex, lg + 13.1, ez, 2.5, 0.8, 2.5);
+      registerCollider(ex - 1.0, lg - 2, ez - 1.0, ex + 1.0, lg + 13, ez + 1.0, { kind: 'library_portico' });
+      // Welcoming entrance braziers
+      mk(libRoot, gCyl, EM.stoneTrim, lx + s * 7.4, lg + 1.1, lz + 20.5, 0.48, 2.3, 0.48);
+      mk(libRoot, gOct, EM.amberGlow, lx + s * 7.4, lg + 2.75, lz + 20.5, 0.46, 0.78, 0.46, 0, 0, 0, false);
+    }
+    // Portico lintel & pediment crown with glowing arcane crest
+    mk(libRoot, gBox, EM.stone, lx, lg + 13.8, lz + 17.8, 13.8, 2.0, 3.0);
+    mk(libRoot, gBox, EM.brass, lx, lg + 15.0, lz + 17.8, 14.4, 0.65, 3.4);
+    mk(libRoot, gOct, EM.runeBlue, lx, lg + 13.8, lz + 19.4, 0.95, 1.35, 0.45, 0, 0, 0, false);
+
+    // 12-Bay Two-Story Circular Rotunda Colonnade & Rich Bookshelves (South bay i=3 stays 100% OPEN!)
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
-      const px = lx + Math.cos(a) * 15;
-      const pz = lz + Math.sin(a) * 15;
-      cylinder(px, lg + 6, pz, 0.55, 0.65, 12, materials.elora_monolith, { collide: true });
-      // Tiered stone bookshelves between columns.
-      const shelf = box(lx + Math.cos(a + 0.26) * 13.6, lg + 3.2, lz + Math.sin(a + 0.26) * 13.6,
-        4.2, 6.2, 1.1, materials.elora_timber, { rotY: -a - 0.26, collide: false });
-      shelf.receiveShadow = true;
+      const isSouthEntry = (i === 3);
+      if (!isSouthEntry) {
+        const px = lx + Math.cos(a) * 16.4;
+        const pz = lz + Math.sin(a) * 16.4;
+        mk(libRoot, gCyl, EM.stoneTrim, px, lg + 6.5, pz, 0.72, 13.0, 0.72);
+        mk(libRoot, gBox, EM.brass, px, lg + 0.5, pz, 1.85, 1.0, 1.85);
+        mk(libRoot, gBox, EM.brass, px, lg + 13.0, pz, 1.95, 0.75, 1.95);
+        registerCollider(px - 0.85, lg - 2, pz - 0.85, px + 0.85, lg + 13, pz + 0.85, { kind: 'library_col' });
+      }
+      // Two-tier carved oak bookshelves between columns (skip the 2 bays flanking South entry!)
+      if (i === 2 || i === 3) continue;
+      const ba = a + Math.PI / 12;
+      const sx = lx + Math.cos(ba) * 15.2;
+      const sz = lz + Math.sin(ba) * 15.2;
+      const shelfGrp = new THREE.Group();
+      shelfGrp.position.set(sx, lg, sz);
+      shelfGrp.rotation.y = -ba + Math.PI * 0.5;
+      // Lower & upper towering bookcase stacks
+      mk(shelfGrp, gBox, EM.books, 0, 3.1, 0, 6.4, 5.8, 1.15);
+      mk(shelfGrp, gBox, EM.darkWood, 0, 6.25, 0.25, 6.8, 0.5, 1.8); // mezzanine balcony ledge
+      mk(shelfGrp, gBox, EM.books, 0, 9.4, 0, 6.4, 5.6, 1.15);
+      // Warm brass reading sconce lamp mounted on each shelf bay
+      if (i % 2 === 0) {
+        mk(shelfGrp, gOct, EM.amberGlow, 0, 6.8, 0.95, 0.34, 0.52, 0.34, 0, 0, 0, false);
+      }
+      libRoot.add(shelfGrp);
     }
-    const ceiling = new THREE.Mesh(
-      new THREE.CylinderGeometry(17.5, 17.5, 0.5, 24),
-      new THREE.MeshStandardMaterial({ color: 0x274c63, metalness: 0.92, roughness: 0.08 })
+
+    // Grand Ribbed Rotunda Cornice & Domed Roof with Central Skylight Oculus
+    const cornice = new THREE.Mesh(new THREE.TorusGeometry(16.6, 0.85, 10, 48), EM.stoneTrim);
+    cornice.rotation.x = Math.PI * 0.5;
+    cornice.position.set(lx, lg + 13.4, lz);
+    libRoot.add(cornice);
+    const dome = new THREE.Mesh(
+      new THREE.SphereGeometry(16.8, 32, 16, 0, Math.PI * 2, 0.26, Math.PI * 0.38),
+      EM.domeShell
     );
-    ceiling.position.set(lx, lg + 12.8, lz);
-    ceiling.castShadow = true;
-    ceiling.receiveShadow = true;
-    group.add(ceiling);
-    const altar = cylinder(lx, lg + 1.1, lz, 1.6, 2.0, 2.2, materials.five_eyed_stone, { collide: true });
-    void altar;
-    const dust = new THREE.Mesh(new THREE.OctahedronGeometry(1.1, 0), glowGold);
-    dust.position.set(lx, lg + 3.5, lz);
-    group.add(dust);
+    dome.position.set(lx, lg + 12.6, lz);
+    dome.castShadow = true;
+    dome.receiveShadow = true;
+    libRoot.add(dome);
+    // Golden dome ribs & glowing skylight oculus ring
+    for (let i = 0; i < 8; i++) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(16.95, 0.24, 6, 32, Math.PI * 0.72), EM.brass);
+      rib.position.set(lx, lg + 12.6, lz);
+      rib.rotation.y = (i / 8) * Math.PI;
+      rib.rotation.z = Math.PI * 0.14;
+      libRoot.add(rib);
+    }
+    const oculus = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.35, 10, 36), EM.brass);
+    oculus.rotation.x = Math.PI * 0.5;
+    oculus.position.set(lx, lg + 28.6, lz);
+    libRoot.add(oculus);
+
+    // Central Memory Sanctum Dais, Pedestal & Floating Golden Memory Orrery
+    mk(libRoot, new THREE.CylinderGeometry(4.6, 5.2, 0.38, 8), EM.stoneTrim, lx, lg + 0.14, lz, 1, 1, 1, 0, 0, 0, false);
+    mk(libRoot, new THREE.CylinderGeometry(1.35, 1.85, 2.0, 12), EM.stone, lx, lg + 1.15, lz, 1, 1, 1);
+    mk(libRoot, new THREE.CylinderGeometry(1.65, 1.5, 0.32, 12), EM.brass, lx, lg + 2.25, lz, 1, 1, 1);
+    registerCollider(lx - 1.5, lg - 1, lz - 1.5, lx + 1.5, lg + 2.6, lz + 1.5, { kind: 'library_altar' });
+
+    const dust = new THREE.Mesh(new THREE.OctahedronGeometry(1.05, 0), EM.runeBlue);
+    dust.position.set(lx, lg + 4.0, lz);
+    libRoot.add(dust);
+    const libRing1 = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.09, 8, 40), EM.brass);
+    libRing1.position.set(lx, lg + 4.0, lz);
+    libRoot.add(libRing1);
+    const libRing2 = new THREE.Mesh(new THREE.TorusGeometry(3.1, 0.07, 8, 40), EM.runeBlue);
+    libRing2.position.set(lx, lg + 4.0, lz);
+    libRoot.add(libRing2);
+
+    // 4 Floating Memory Orbs orbiting gently under the dome
+    const memOrbs = [];
+    for (let i = 0; i < 4; i++) {
+      const orb = mk(libRoot, gOct, i % 2 === 0 ? EM.amberGlow : EM.runeBlue, lx, lg + 9.0, lz, 0.45, 0.65, 0.45, 0, 0, 0, false);
+      memOrbs.push(orb);
+    }
+
     animated.push((time) => {
-      dust.position.y = lg + 3.5 + Math.sin(time * 0.9) * 0.4;
-      dust.rotation.y = time * 0.45;
+      dust.position.y = lg + 4.0 + Math.sin(time * 0.9) * 0.35;
+      dust.rotation.y = time * 0.55;
+      libRing1.position.y = dust.position.y;
+      libRing1.rotation.x = time * 0.35;
+      libRing1.rotation.y = time * 0.45;
+      libRing2.position.y = dust.position.y;
+      libRing2.rotation.x = -time * 0.25 + 0.6;
+      libRing2.rotation.z = time * 0.4;
+      for (let i = 0; i < memOrbs.length; i++) {
+        const a = time * 0.28 + (i / memOrbs.length) * Math.PI * 2;
+        memOrbs[i].position.set(lx + Math.cos(a) * 9.5, lg + 9.2 + Math.sin(time * 1.1 + i) * 0.7, lz + Math.sin(a) * 9.5);
+        memOrbs[i].rotation.y = -a;
+      }
     });
-    addPointLight(lx, lg + 4, lz, 0xf2d79f, 26, 34);
-    addInteractable('sage_idris', 'hud_talk', lx, lg + 2.2, lz + 2.6, 3.6,
+    // Balanced warm & arcane interior lighting (zero bloom blowout)
+    addPointLight(lx, lg + 5.5, lz, 0xf2d79f, 16, 36);
+    addPointLight(lx, lg + 14.0, lz, 0x7fe6ff, 14, 42);
+
+    addInteractable('sage_idris', 'hud_talk', lx, lg + 2.2, lz + 2.6, 3.8,
       () => ({ type: 'npc', id: 'char_idris' }));
 
-    // Temporal Echo-Bridge across the Elora river (Puzzle Archetype 2).
+    // =======================================================================
+    // C. Temporal Echo-Bridge across the Elora river (Puzzle Archetype 2)
+    // =======================================================================
     const bx = -980, bz = -250, bg = terrain.heightAt(bx, bz);
     const bridgeGeo = new THREE.BoxGeometry(24, 0.7, 4.4);
     const bridgeMat = createEchoBridgeMaterial(shared, { solidify: 0, alpha: 0.82 });
@@ -1643,7 +2071,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     const sx = -1450, sz = 1750;
     const sy = WORLD.seaLevel + 4.5;
     addLandmark('unsinkable_ship', 'poi_unsinkable_ship', sx, sy, sz, 'miravel');
-    box(sx, sy, sz, 58, 9, 18, materials.miravel_planks);
+    box(sx, sy, sz, 58, 9, 18, materials.miravel_planks, { kind: 'ship_deck', walkable: true });
     box(sx - 22, sy + 6, sz, 14, 6, 14, materials.miravel_planks);
     cylinder(sx + 4, sy + 22, sz, 0.45, 0.65, 32, materials.miravel_planks);
     cylinder(sx - 14, sy + 18, sz, 0.4, 0.55, 26, materials.miravel_planks);
@@ -1663,8 +2091,66 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     animated.push((time) => {
       fourthGate.rotation.z = time * 0.18;
     });
-    addInteractable('fourth_gate', 'q_mq24_title', sx - 18, sy + 6, sz + 5, 5.0,
+    addInteractable('fourth_gate', 'q_mq24_title', sx - 18, sy + 6, sz + 5, 7.5,
       () => ({ type: 'gate', id: 'fourth', message: t('q_mq23_title') }));
+
+    // KBS_SHIP_BOARDING_V1: Walkable wooden boarding gangplanks (North & East) with cyan lanterns
+    {
+      const deckTop = sy + 4.55;
+      const addShipRamp = (x0, z0, x1, z1, width) => {
+        const y0 = Math.max(terrain.heightAt(x0, z0), WORLD.seaLevel + 0.35);
+        const y1 = deckTop;
+        const dx = x1 - x0, dz = z1 - z0;
+        const horiz = Math.hypot(dx, dz);
+        const rise = y1 - y0;
+        const pitch = Math.atan2(rise, horiz);
+        const yaw = Math.atan2(dx, dz);
+
+        // Visual plank gangplank
+        const plank = new THREE.Mesh(
+          new THREE.BoxGeometry(width, 0.55, Math.hypot(horiz, rise) + 0.8),
+          materials.miravel_planks
+        );
+        plank.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5 - 0.25, (z0 + z1) * 0.5);
+        plank.rotation.order = 'YXZ';
+        plank.rotation.y = yaw;
+        plank.rotation.x = -pitch;
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        group.add(plank);
+
+        // Walkable step slabs (small rise < stepHeight for smooth climbing)
+        const steps = 22;
+        const stepSpan = Math.max(horiz / steps + 0.45, 1.4);
+        for (let i = 0; i <= steps; i++) {
+          const f = i / steps;
+          const rx = x0 + dx * f;
+          const rz = z0 + dz * f;
+          const topY = y0 + rise * f + 0.05;
+          const slabW = Math.abs(dx) > Math.abs(dz) ? stepSpan : width;
+          const slabD = Math.abs(dx) > Math.abs(dz) ? width : stepSpan;
+          const slab = box(rx, topY - 0.45, rz, slabW, 0.9, slabD,
+            materials.miravel_planks, { kind: 'ship_ramp', walkable: true });
+          slab.visible = false;
+        }
+
+        // Cyan guide lanterns at foot and top of ramp
+        for (const [lx, ly, lz] of [[x0, y0, z0], [x1, y1, z1]]) {
+          for (const s of [-1, 1]) {
+            const ox = Math.abs(dx) > Math.abs(dz) ? 0 : s * (width * 0.5 + 0.3);
+            const oz = Math.abs(dx) > Math.abs(dz) ? s * (width * 0.5 + 0.3) : 0;
+            cylinder(lx + ox, ly + 1.1, lz + oz, 0.16, 0.2, 2.2, materials.miravel_planks, { collide: false });
+            const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), glowCyan);
+            orb.position.set(lx + ox, ly + 2.4, lz + oz);
+            group.add(orb);
+          }
+        }
+      };
+
+      // North approach gangplank (-Z side) & East bow gangplank (+X side)
+      addShipRamp(sx + 6, sz - 32, sx + 6, sz - 7, 5.2);
+      addShipRamp(sx + 54, sz, sx + 27, sz, 5.2);
+    }
 
     // Phase-Tide Weight Lock (Puzzle Archetype 5) at the harbor.
     const wx = hx + 4, wz = hz - 22, wg = terrain.heightAt(wx, wz);
@@ -1874,10 +2360,50 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   buildAshVillage();
   buildEasternForestAndCave();
   buildClocktowerAndLibrary();
+  // KBS_PURGE_LEGACY_4_KINGDOMS: keep quests/landmarks/campfires, purge broken floating boxes & blocking colliders
+  const _kbsRoots = [scene];
+  if (typeof group !== 'undefined' && group && group !== scene) _kbsRoots.push(group);
+  const _kbsPreMeshes = new Set();
+  for (let r = 0; r < _kbsRoots.length; r++) {
+    _kbsRoots[r].traverse((o) => _kbsPreMeshes.add(o));
+  }
+  const _kbsColStart = colliders.length;
+  const _kbsInterStart = Array.isArray(interactables) ? interactables.length : -1;
+
   buildVarion();
   buildZahir();
   buildMiravel();
   buildArcadiaAndOrNoor();
+
+  for (let i = _kbsColStart; i < colliders.length; i++) {
+    if (colliders[i]) colliders[i].active = false;
+  }
+  const _kbsTmpV = new THREE.Vector3();
+  for (let r = 0; r < _kbsRoots.length; r++) {
+    _kbsRoots[r].updateMatrixWorld(true);
+    _kbsRoots[r].traverse((o) => {
+      if (_kbsPreMeshes.has(o) || !o.isMesh) return;
+      o.getWorldPosition(_kbsTmpV);
+      for (let k = 0; k < _kbsKeepCoords.length; k++) {
+        const kc = _kbsKeepCoords[k];
+        const dx = _kbsTmpV.x - kc.x;
+        const dz = _kbsTmpV.z - kc.z;
+        if (dx * dx + dz * dz < 14) return;
+      }
+      o.visible = false;
+    });
+  }
+  if (_kbsInterStart >= 0) {
+    for (let i = _kbsInterStart; i < interactables.length; i++) {
+      const it = interactables[i];
+      if (!it || typeof it.x !== 'number' || typeof it.z !== 'number') continue;
+      const gy = terrain.heightAt(it.x, it.z);
+      if (gy > WORLD.seaLevel + 0.5 && it.y > gy + 3.2) {
+        it.y = gy + 1.8;
+      }
+    }
+  }
+  const _kbsAnimObjects = buildKingdomOverhaulV2();
 
   // Additional Temporal Echo-Bridge at the Arcadia chasm.
   {
@@ -1907,6 +2433,19 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   }
 
   function update(dt, time) {
+    // KBS_ANIM_OVERHAUL_V2
+    if (typeof _kbsAnimObjects !== 'undefined' && _kbsAnimObjects) {
+      for (let i = 0; i < _kbsAnimObjects.length; i++) {
+        const a = _kbsAnimObjects[i];
+        if (a.type === 'spin') {
+          a.mesh.rotation.x += a.rx * dt;
+          a.mesh.rotation.y += a.ry * dt;
+          a.mesh.rotation.z += a.rz * dt;
+        } else if (a.type === 'bob') {
+          a.mesh.position.y = a.baseY + Math.sin(time * a.speed + a.phase) * a.amp;
+        }
+      }
+    }
     for (let i = 0; i < volumetrics.length; i++) volumetrics[i].uniforms.uTime.value = time;
     for (let i = 0; i < animated.length; i++) animated[i](time);
 
@@ -1997,6 +2536,592 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     });
     for (const g of [glowCyan, glowGold, glowBlue, glowAmber, glowViolet, glowWater]) g.dispose();
   }
+
+
+
+
+
+  // KBS_KINGDOM_OVERHAUL_V2_START
+  // V3: Symmetrical, single-level kingdoms with procedural 512px PBR textures & real shadows
+  function buildKingdomOverhaulV2() {
+    const root = new THREE.Group();
+    root.name = 'KBS_KingdomOverhaulV3';
+    const anims = [];
+
+    // --- Procedural High-Detail Canvas PBR Texture Generator (albedo + bump) ---
+    function makePBRTextures(kind, repeatX = 2, repeatY = 2) {
+      const S = 512;
+      const cCol = document.createElement('canvas'); cCol.width = S; cCol.height = S;
+      const ctx = cCol.getContext('2d');
+      const cBmp = document.createElement('canvas'); cBmp.width = S; cBmp.height = S;
+      const btx = cBmp.getContext('2d');
+
+      // Deterministic fast hash for crisp stonework noise
+      let seed = kind.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 1337) >>> 0;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+      const fillNoise = (targetCtx, count, minA, maxA, size, light) => {
+        for (let i = 0; i < count; i++) {
+          const x = rnd() * S, y = rnd() * S;
+          const v = light ? (185 + Math.floor(rnd() * 70)) : Math.floor(rnd() * 70);
+          const a = minA + rnd() * (maxA - minA);
+          targetCtx.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',' + a.toFixed(3) + ')';
+          targetCtx.fillRect(x, y, size + rnd() * size, size + rnd() * size);
+        }
+      };
+
+      const drawAshlar = (baseHex, mortarHex, rows, cols, jitter, frost = false, goldBand = false) => {
+        ctx.fillStyle = mortarHex; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#2a2a2a'; btx.fillRect(0, 0, S, S);
+        const rh = S / rows, cw = S / cols;
+        const br = (baseHex >> 16) & 255, bg = (baseHex >> 8) & 255, bb = baseHex & 255;
+        for (let r = 0; r < rows; r++) {
+          const off = (r % 2) * (cw * 0.5);
+          for (let c = -1; c <= cols; c++) {
+            const bx = c * cw + off + 3;
+            const by = r * rh + 3;
+            const bw = cw - 6, bh = rh - 6;
+            const d = Math.floor((rnd() - 0.5) * jitter);
+            const rr = Math.max(0, Math.min(255, br + d));
+            const gg = Math.max(0, Math.min(255, bg + d));
+            const bb2 = Math.max(0, Math.min(255, bb + d));
+            ctx.fillStyle = 'rgb(' + rr + ',' + gg + ',' + bb2 + ')';
+            ctx.fillRect(bx, by, bw, bh);
+            // Beveled top highlight & bottom shade
+            ctx.fillStyle = 'rgba(255,255,255,0.11)'; ctx.fillRect(bx, by, bw, 4);
+            ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fillRect(bx, by + bh - 4, bw, 4);
+            const bv = 165 + Math.floor((rnd() - 0.5) * 45);
+            btx.fillStyle = 'rgb(' + bv + ',' + bv + ',' + bv + ')';
+            btx.fillRect(bx + 1, by + 1, bw - 2, bh - 2);
+            if (frost && rnd() < 0.35) {
+              ctx.fillStyle = 'rgba(215,240,255,0.22)';
+              ctx.fillRect(bx, by, bw, 7 + rnd() * 6);
+            }
+          }
+        }
+        if (goldBand) {
+          ctx.fillStyle = 'rgba(235,190,85,0.45)';
+          ctx.fillRect(0, S * 0.48, S, 10);
+          ctx.fillRect(0, S * 0.51, S, 4);
+        }
+        fillNoise(ctx, 1800, 0.03, 0.09, 3, true);
+        fillNoise(ctx, 1800, 0.04, 0.12, 3, false);
+        fillNoise(btx, 2200, 0.06, 0.16, 3, false);
+      };
+
+      if (kind === 'basalt') {
+        drawAshlar(0x3a4556, '#1a202b', 8, 4, 28, true, false);
+      } else if (kind === 'sandstone') {
+        drawAshlar(0xdfba84, '#8c653a', 8, 4, 26, false, true);
+      } else if (kind === 'whiteStone') {
+        drawAshlar(0xe9edf2, '#a7b4c2', 10, 5, 16, false, false);
+      } else if (kind === 'marble') {
+        ctx.fillStyle = '#f3f0f8'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#c8c8c8'; btx.fillRect(0, 0, S, S);
+        // Subtle architectural marble slab seams
+        ctx.strokeStyle = 'rgba(175,165,195,0.35)'; ctx.lineWidth = 3;
+        btx.strokeStyle = '#606060'; btx.lineWidth = 3;
+        for (let i = 1; i < 4; i++) {
+          ctx.beginPath(); ctx.moveTo(0, i * 128); ctx.lineTo(S, i * 128); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(i * 128, 0); ctx.lineTo(i * 128, S); ctx.stroke();
+          btx.beginPath(); btx.moveTo(0, i * 128); btx.lineTo(S, i * 128); btx.stroke();
+        }
+        // Flowing gold & lavender marble veins
+        for (let v = 0; v < 22; v++) {
+          const isGold = v % 3 === 0;
+          ctx.strokeStyle = isGold ? 'rgba(218,182,102,0.34)' : 'rgba(145,136,178,0.24)';
+          ctx.lineWidth = isGold ? 1.8 : 2.8;
+          ctx.beginPath();
+          let vx = rnd() * S, vy = rnd() * S;
+          ctx.moveTo(vx, vy);
+          for (let s = 0; s < 10; s++) {
+            vx += 24 + rnd() * 44;
+            vy += (rnd() - 0.45) * 42;
+            ctx.lineTo(vx, vy);
+          }
+          ctx.stroke();
+        }
+        fillNoise(ctx, 900, 0.02, 0.05, 4, true);
+      } else if (kind === 'terracotta') {
+        ctx.fillStyle = '#803422'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#303030'; btx.fillRect(0, 0, S, S);
+        const rows = 10, cols = 12, rh = S / rows, cw = S / cols;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const x = c * cw + 2, y = r * rh + 2;
+            const d = Math.floor((rnd() - 0.5) * 24);
+            ctx.fillStyle = 'rgb(' + (194 + d) + ',' + (94 + d) + ',' + (62 + d) + ')';
+            ctx.fillRect(x, y, cw - 4, rh - 5);
+            ctx.fillStyle = 'rgba(255,220,190,0.18)'; ctx.fillRect(x, y, cw - 4, 4);
+            btx.fillStyle = '#d8d8d8'; btx.fillRect(x + 1, y + 1, cw - 6, rh - 7);
+          }
+        }
+      } else if (kind === 'paving_varion' || kind === 'paving_zahir' || kind === 'paving_miravel' || kind === 'paving_arcadia') {
+        const pal = kind === 'paving_varion' ? [0x445266, '#1f2836', 'rgba(135,215,255,0.22)']
+          : kind === 'paving_zahir' ? [0xd8b179, '#8c653a', 'rgba(245,205,110,0.30)']
+          : kind === 'paving_miravel' ? [0xd9e1e8, '#7e90a1', 'rgba(42,92,135,0.22)']
+          : [0xeae6f4, '#b5acc7', 'rgba(232,194,104,0.38)'];
+        drawAshlar(pal[0], pal[1], 8, 8, 18, false, false);
+        // Ornamental border framing every tile
+        ctx.strokeStyle = pal[2]; ctx.lineWidth = 6;
+        ctx.strokeRect(10, 10, S - 20, S - 20);
+      } else if (kind === 'gold') {
+        ctx.fillStyle = '#eec262'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#a0a0a0'; btx.fillRect(0, 0, S, S);
+        for (let i = 0; i < 650; i++) {
+          const y = rnd() * S;
+          ctx.fillStyle = i % 2 ? 'rgba(255,244,195,0.15)' : 'rgba(140,95,20,0.14)';
+          ctx.fillRect(0, y, S, 1.5 + rnd() * 2);
+        }
+        ctx.strokeStyle = 'rgba(120,78,16,0.35)'; ctx.lineWidth = 4;
+        ctx.strokeRect(14, 14, S - 28, S - 28);
+      } else if (kind === 'wood') {
+        ctx.fillStyle = '#5e3c23'; ctx.fillRect(0, 0, S, S);
+        btx.fillStyle = '#888888'; btx.fillRect(0, 0, S, S);
+        for (let r = 0; r < 8; r++) {
+          const y = r * 64;
+          const d = Math.floor((rnd() - 0.5) * 20);
+          ctx.fillStyle = 'rgb(' + (104 + d) + ',' + (68 + d) + ',' + (41 + d) + ')';
+          ctx.fillRect(0, y + 2, S, 60);
+          ctx.fillStyle = '#2d1a0d'; ctx.fillRect(0, y, S, 3);
+          btx.fillStyle = '#262626'; btx.fillRect(0, y, S, 4);
+        }
+        fillNoise(ctx, 900, 0.04, 0.1, 14, false);
+      }
+
+      const map = new THREE.CanvasTexture(cCol);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = map.wrapT = THREE.RepeatWrapping;
+      map.repeat.set(repeatX, repeatY);
+      map.anisotropy = 8;
+
+      const bumpMap = new THREE.CanvasTexture(cBmp);
+      bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+      bumpMap.repeat.set(repeatX, repeatY);
+      bumpMap.anisotropy = 8;
+
+      return { map, bumpMap };
+    }
+
+    const T = {
+      basalt:    makePBRTextures('basalt', 2, 3),
+      sandstone: makePBRTextures('sandstone', 2, 3),
+      whiteStone:makePBRTextures('whiteStone', 2, 3),
+      marble:    makePBRTextures('marble', 2, 3),
+      terracotta:makePBRTextures('terracotta', 3, 2),
+      gold:      makePBRTextures('gold', 2, 2),
+      wood:      makePBRTextures('wood', 2, 2),
+      pavVarion: makePBRTextures('paving_varion', 10, 10),
+      pavZahir:  makePBRTextures('paving_zahir', 10, 10),
+      pavMiravel:makePBRTextures('paving_miravel', 9, 9),
+      pavArcadia:makePBRTextures('paving_arcadia', 11, 11)
+    };
+
+    const M = {
+      basalt:      new THREE.MeshStandardMaterial({ map: T.basalt.map, bumpMap: T.basalt.bumpMap, bumpScale: 0.35, roughness: 0.78, metalness: 0.18 }),
+      basaltDark:  new THREE.MeshStandardMaterial({ map: T.basalt.map, bumpMap: T.basalt.bumpMap, bumpScale: 0.4, color: 0x6f7c91, roughness: 0.85, metalness: 0.22 }),
+      snowRoof:    new THREE.MeshStandardMaterial({ color: 0xc5d8ea, roughness: 0.72, metalness: 0.06 }),
+      ice:         new THREE.MeshStandardMaterial({ color: 0x9be9ff, emissive: 0x2292d4, emissiveIntensity: 1.35, roughness: 0.12, metalness: 0.25 }),
+      varionCloth: new THREE.MeshStandardMaterial({ color: 0x1a4e85, roughness: 0.82, side: THREE.DoubleSide }),
+      sandstone:   new THREE.MeshStandardMaterial({ map: T.sandstone.map, bumpMap: T.sandstone.bumpMap, bumpScale: 0.35, color: 0xd4bc98, roughness: 0.82, metalness: 0.06 }),
+      sandDark:    new THREE.MeshStandardMaterial({ map: T.sandstone.map, bumpMap: T.sandstone.bumpMap, bumpScale: 0.4, color: 0xc49c6e, roughness: 0.82, metalness: 0.1 }),
+      lapis:       new THREE.MeshStandardMaterial({ color: 0x1c5985, roughness: 0.32, metalness: 0.35 }),
+      gold:        new THREE.MeshStandardMaterial({ map: T.gold.map, bumpMap: T.gold.bumpMap, bumpScale: 0.15, emissive: 0x5c3e08, emissiveIntensity: 0.35, roughness: 0.24, metalness: 0.86 }),
+      zahirCloth:  new THREE.MeshStandardMaterial({ color: 0xb52b2a, roughness: 0.82, side: THREE.DoubleSide }),
+      whiteStone:  new THREE.MeshStandardMaterial({ map: T.whiteStone.map, bumpMap: T.whiteStone.bumpMap, bumpScale: 0.28, color: 0xc2ccd8, roughness: 0.76, metalness: 0.06 }),
+      navyTrim:    new THREE.MeshStandardMaterial({ color: 0x173c5e, roughness: 0.42, metalness: 0.28 }),
+      terracotta:  new THREE.MeshStandardMaterial({ map: T.terracotta.map, bumpMap: T.terracotta.bumpMap, bumpScale: 0.35, roughness: 0.76, metalness: 0.05 }),
+      woodDock:    new THREE.MeshStandardMaterial({ map: T.wood.map, bumpMap: T.wood.bumpMap, bumpScale: 0.28, roughness: 0.82, metalness: 0.06 }),
+      sail:        new THREE.MeshStandardMaterial({ color: 0xfbf5e8, roughness: 0.88, side: THREE.DoubleSide }),
+      marble:      new THREE.MeshStandardMaterial({ map: T.marble.map, bumpMap: T.marble.bumpMap, bumpScale: 0.16, color: 0xd0cadc, roughness: 0.44, metalness: 0.12 }),
+      marbleTrim:  new THREE.MeshStandardMaterial({ map: T.marble.map, color: 0xd9d2e8, roughness: 0.35, metalness: 0.22 }),
+      arcane:      new THREE.MeshStandardMaterial({ color: 0x99f8ff, emissive: 0x33d4f5, emissiveIntensity: 2.1, roughness: 0.12, metalness: 0.2 }),
+      flame:       new THREE.MeshStandardMaterial({ color: 0xffcc66, emissive: 0xff7014, emissiveIntensity: 2.6, roughness: 0.25 }),
+      pavVarion:   new THREE.MeshStandardMaterial({ map: T.pavVarion.map, bumpMap: T.pavVarion.bumpMap, bumpScale: 0.22, roughness: 0.76, metalness: 0.12 }),
+      pavZahir:    new THREE.MeshStandardMaterial({ map: T.pavZahir.map, bumpMap: T.pavZahir.bumpMap, bumpScale: 0.24, color: 0xcab28e, roughness: 0.86, metalness: 0.06 }),
+      pavMiravel:  new THREE.MeshStandardMaterial({ map: T.pavMiravel.map, bumpMap: T.pavMiravel.bumpMap, bumpScale: 0.22, color: 0xb0bcc9, roughness: 0.86, metalness: 0.08 }),
+      pavArcadia:  new THREE.MeshStandardMaterial({ map: T.pavArcadia.map, bumpMap: T.pavArcadia.bumpMap, bumpScale: 0.18, color: 0xbdb7cf, roughness: 0.54, metalness: 0.14 })
+    };
+
+    const gBox = new THREE.BoxGeometry(1, 1, 1);
+    const gCyl = new THREE.CylinderGeometry(1, 1, 1, 16);
+    const gDisc = new THREE.CylinderGeometry(1, 1.03, 1, 40);
+    const gCone = new THREE.ConeGeometry(1, 1, 8);
+    const gOct = new THREE.OctahedronGeometry(1, 0);
+    const gSphere = new THREE.SphereGeometry(1, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+    const gTorus = new THREE.TorusGeometry(1, 0.042, 12, 64);
+
+    const groundY = (x, z) => terrain.heightAt(x, z);
+
+    function part(parent, geo, mat, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, cast = true) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.scale.set(sx, sy, sz);
+      if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    }
+
+    // Unified single-level circular courtyard paving slab (decorative, flush with flat plateau)
+    function addCourtyardFloor(cx, cz, baseY, radius, floorMat, rimMat) {
+      part(root, gDisc, floorMat, cx, baseY - 0.12, cz, radius, 0.34, radius, 0, 0, 0, false);
+      // Decorative outer curb ring (low, walkable, no collider)
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(radius - 0.4, 0.32, 8, 56), rimMat);
+      ring.rotation.x = Math.PI * 0.5;
+      ring.position.set(cx, baseY + 0.08, cz);
+      ring.receiveShadow = true;
+      root.add(ring);
+    }
+
+    // All structures inside a kingdom share the EXACT same baseY (zero uneven steps!)
+    function levelBox(x, z, baseY, w, h, d, mat, rotY = 0, collide = false) {
+      const depthBelow = 3.0;
+      const m = part(root, gBox, mat, x, baseY + h * 0.5 - depthBelow * 0.5, z, w, h + depthBelow, d, 0, rotY, 0, true);
+      if (collide) {
+        const c = Math.abs(Math.cos(rotY)), s = Math.abs(Math.sin(rotY));
+        const ex = (w * c + d * s) * 0.5;
+        const ez = (w * s + d * c) * 0.5;
+        registerCollider(x - ex, baseY - 2, z - ez, x + ex, baseY + h, z + ez, { kind: 'kbs_v3_solid' });
+      }
+      return baseY + h;
+    }
+
+    function levelPillar(x, z, baseY, r, h, mat, capMat = null, collide = true) {
+      part(root, gCyl, mat, x, baseY + h * 0.5 - 1.5, z, r, h + 3.0, r, 0, 0, 0, true);
+      part(root, gBox, capMat || mat, x, baseY + 0.45, z, r * 2.55, 1.1, r * 2.55, 0, 0, 0, true);
+      if (capMat) {
+        part(root, gBox, capMat, x, baseY + h + 0.35, z, r * 2.75, 0.85, r * 2.75, 0, 0, 0, true);
+      }
+      if (collide) {
+        const cr = r * 1.05;
+        registerCollider(x - cr, baseY - 2, z - cr, x + cr, baseY + h, z + cr, { kind: 'kbs_v3_pillar' });
+      }
+      return baseY + h;
+    }
+
+    function addTower(x, z, baseY, w, h, wallMat, trimMat, roofMat, roofStyle = 'spire', glowMat = null) {
+      const top = levelBox(x, z, baseY, w, h, w, wallMat, 0, true);
+      // Plinth, mid-belt & crown cornice
+      part(root, gBox, trimMat, x, baseY + 0.7, z, w + 1.1, 1.8, w + 1.1);
+      part(root, gBox, trimMat, x, baseY + h * 0.52, z, w + 0.65, 0.75, w + 0.65);
+      part(root, gBox, trimMat, x, top - 0.2, z, w + 1.0, 1.0, w + 1.0);
+      const half = w * 0.5 + 0.1;
+      for (const s of [-1, 1]) {
+        part(root, gBox, trimMat, x + s * half, top + 0.75, z + half, 1.1, 1.3, 1.1);
+        part(root, gBox, trimMat, x + s * half, top + 0.75, z - half, 1.1, 1.3, 1.1);
+      }
+      if (roofStyle === 'spire') {
+        part(root, gCone, roofMat, x, top + w * 0.68, z, w * 0.78, w * 1.45, w * 0.78, 0, Math.PI * 0.25, 0);
+      } else if (roofStyle === 'dome') {
+        part(root, gSphere, roofMat, x, top + 0.2, z, w * 0.56, w * 0.6, w * 0.56);
+        part(root, gCone, trimMat, x, top + w * 0.72, z, 0.45, 2.8, 0.45);
+      } else if (roofStyle === 'pylon') {
+        part(root, gBox, trimMat, x, top + 0.85, z, w * 0.74, 1.4, w * 0.74);
+        part(root, gCone, trimMat, x, top + 2.3, z, w * 0.35, 1.8, w * 0.35, 0, Math.PI * 0.25, 0);
+      }
+      if (glowMat) {
+        const wy = baseY + h * 0.68;
+        part(root, gBox, glowMat, x, wy, z + w * 0.51, 0.9, 3.0, 0.2, 0, 0, 0, false);
+        part(root, gBox, glowMat, x, wy, z - w * 0.51, 0.9, 3.0, 0.2, 0, 0, 0, false);
+        part(root, gBox, glowMat, x + w * 0.51, wy, z, 0.2, 3.0, 0.9, 0, 0, 0, false);
+        part(root, gBox, glowMat, x - w * 0.51, wy, z, 0.2, 3.0, 0.9, 0, 0, 0, false);
+      }
+      return top;
+    }
+
+    function addOpenGatehouse(cx, cz, baseY, rotY, clearSpan, gateH, wallMat, trimMat, roofMat, glowMat, roofStyle = 'spire') {
+      const cos = Math.cos(rotY), sin = Math.sin(rotY);
+      const half = clearSpan * 0.5 + 3.0;
+      const tH = addTower(cx - cos * half, cz + sin * half, baseY, 5.8, gateH + 5.5, wallMat, trimMat, roofMat, roofStyle, glowMat);
+      addTower(cx + cos * half, cz - sin * half, baseY, 5.8, gateH + 5.5, wallMat, trimMat, roofMat, roofStyle, glowMat);
+      const bridgeY = tH - 4.0;
+      const bridgeLen = clearSpan + 6.2;
+      part(root, gBox, wallMat, cx, bridgeY, cz, bridgeLen, 2.8, 3.8, 0, rotY, 0);
+      part(root, gBox, trimMat, cx, bridgeY + 1.8, cz, bridgeLen + 0.8, 0.85, 4.3, 0, rotY, 0);
+      part(root, gBox, trimMat, cx, bridgeY - 1.5, cz, bridgeLen - 1.0, 0.55, 4.0, 0, rotY, 0);
+      part(root, gOct, glowMat, cx, bridgeY + 0.2, cz, 1.35, 1.9, 2.4, 0, rotY, 0, false);
+    }
+
+    function addEnterableHall(cx, cz, baseY, width, depth, wallH, wallMat, trimMat, roofMat, glowMat, roofStyle = 'gable') {
+      const hw = width * 0.5, hd = depth * 0.5;
+      // Low flush sanctuary threshold (decorative)
+      part(root, gBox, trimMat, cx, baseY - 0.08, cz, width + 3.2, 0.32, depth + 3.2, 0, 0, 0, false);
+      const zSteps = [-hd, -hd * 0.34, hd * 0.34, hd];
+      for (const sz of zSteps) {
+        levelPillar(cx - hw, cz + sz, baseY, 1.05, wallH, wallMat, trimMat, true);
+        levelPillar(cx + hw, cz + sz, baseY, 1.05, wallH, wallMat, trimMat, true);
+      }
+      // Rear sanctuary wall
+      levelBox(cx, cz - hd, baseY, width + 1.2, wallH, 1.6, wallMat, 0, true);
+      const roofY = baseY + wallH + 0.55;
+      part(root, gBox, trimMat, cx - hw, roofY, cz, 2.2, 1.4, depth + 2.6);
+      part(root, gBox, trimMat, cx + hw, roofY, cz, 2.2, 1.4, depth + 2.6);
+      part(root, gBox, trimMat, cx, roofY, cz + hd, width + 2.6, 1.6, 2.2);
+      part(root, gBox, trimMat, cx, roofY, cz - hd, width + 2.6, 1.6, 2.2);
+
+      if (roofStyle === 'gable') {
+        const slopeW = width * 0.63;
+        part(root, gBox, roofMat, cx - width * 0.27, roofY + 2.8, cz, slopeW, 0.75, depth + 3.4, 0, 0, 0.42);
+        part(root, gBox, roofMat, cx + width * 0.27, roofY + 2.8, cz, slopeW, 0.75, depth + 3.4, 0, 0, -0.42);
+        part(root, gBox, trimMat, cx, roofY + 5.05, cz, 1.2, 1.2, depth + 3.8);
+      } else if (roofStyle === 'ziggurat') {
+        part(root, gBox, roofMat, cx, roofY + 1.5, cz, width + 2.0, 2.0, depth + 2.0);
+        part(root, gBox, trimMat, cx, roofY + 3.4, cz, width * 0.72, 1.8, depth * 0.72);
+        part(root, gBox, glowMat, cx, roofY + 5.1, cz, width * 0.34, 1.6, depth * 0.34, 0, 0, 0, false);
+      } else {
+        part(root, gBox, trimMat, cx, roofY + 0.9, cz, width + 1.8, 1.2, depth + 1.8);
+        part(root, gSphere, roofMat, cx, roofY + 1.4, cz, width * 0.46, 6.6, depth * 0.46);
+        part(root, gCone, trimMat, cx, roofY + 8.6, cz, 0.55, 2.6, 0.55);
+      }
+      // Glowing interior focal altar
+      part(root, gCyl, trimMat, cx, baseY + 0.55, cz - hd * 0.42, 2.2, 1.2, 2.2);
+      const crystal = part(root, gOct, glowMat, cx, baseY + 3.2, cz - hd * 0.42, 1.15, 2.1, 1.15, 0, 0, 0, false);
+      anims.push({ type: 'spin', mesh: crystal, rx: 0, ry: 0.75, rz: 0 });
+      addPointLight(cx, baseY + 5.0, cz - hd * 0.3, glowMat.emissive.getHex(), 4.5, 52);
+    }
+
+    function addBrazier(x, z, baseY, pedMat, glowMat) {
+      part(root, gCyl, pedMat, x, baseY + 1.1, z, 0.52, 2.6, 0.52);
+      part(root, gCyl, pedMat, x, baseY + 2.45, z, 0.92, 0.42, 0.92);
+      part(root, gOct, glowMat, x, baseY + 3.15, z, 0.62, 0.95, 0.62, 0, 0, 0, false);
+    }
+
+    function addBanner(x, z, baseY, rotY, clothMat, poleMat) {
+      const g = new THREE.Group();
+      g.position.set(x, baseY, z);
+      g.rotation.y = rotY;
+      part(g, gCyl, poleMat, 0, 4.2, 0, 0.14, 8.8, 0.14);
+      part(g, gBox, poleMat, 0, 7.8, 0.9, 0.16, 0.16, 2.0);
+      part(g, gBox, clothMat, 0, 5.7, 1.0, 0.08, 3.8, 1.5);
+      root.add(g);
+    }
+
+    function addGalleon(x, z, rotY, scale = 1.0) {
+      const wy = Math.max(WORLD.seaLevel, groundY(x, z)) + 0.35;
+      const g = new THREE.Group();
+      g.position.set(x, wy, z);
+      g.rotation.y = rotY;
+      g.scale.setScalar(scale);
+      part(g, gBox, M.woodDock, 0, 0.8, 0, 5.2, 2.4, 15.0);
+      part(g, gBox, M.navyTrim, 0, 2.2, 0, 5.6, 0.65, 15.6);
+      part(g, gBox, M.woodDock, 0, 3.0, -5.2, 5.0, 2.2, 4.6);
+      part(g, gOct, M.arcane, 0, 4.8, -7.2, 0.6, 0.9, 0.6, 0, 0, 0, false);
+      part(g, gCyl, M.woodDock, 0, 2.6, 9.2, 0.22, 6.2, 0.22, 1.15, 0, 0);
+      for (const mz of [-1.2, 4.2]) {
+        const mh = mz < 0 ? 15.0 : 12.0;
+        part(g, gCyl, M.woodDock, 0, mh * 0.5 + 1.5, mz, 0.26, mh, 0.26);
+        part(g, gBox, M.woodDock, 0, mh * 0.68, mz, 7.6, 0.22, 0.22);
+        part(g, gBox, M.sail, 0, mh * 0.55, mz + 0.35, 7.2, mh * 0.45, 0.18, 0.08, 0, 0);
+      }
+      root.add(g);
+      anims.push({ type: 'bob', mesh: g, baseY: wy, speed: 1.1, amp: 0.28, phase: x * 0.1 });
+    }
+
+    // -----------------------------------------------------------------------
+    // 1. VARION — Symmetrical Level Glacial Fortress (Citadel of Guardians)
+    // -----------------------------------------------------------------------
+    function buildVarionCitadel(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 50, M.pavVarion, M.ice);
+      // Southern ceremonial stone runner from Fast Travel landing (cz + 38)
+      part(root, gBox, M.pavVarion, cx, y - 0.1, cz + 20, 12, 0.32, 42, 0, 0, 0, false);
+      // Grand Twin-Tower Ice Gatehouse (15m wide open entry!)
+      addOpenGatehouse(cx, cz + 22, y, 0, 15.0, 13.5, M.basalt, M.ice, M.snowRoof, M.ice, 'spire');
+      // Symmetrical flanking walls & 4 corner bastions
+      addTower(cx - 32, cz + 18, y, 6.4, 17.5, M.basalt, M.ice, M.snowRoof, 'spire', M.ice);
+      addTower(cx + 32, cz + 18, y, 6.4, 17.5, M.basalt, M.ice, M.snowRoof, 'spire', M.ice);
+      addTower(cx - 32, cz - 26, y, 6.8, 19.5, M.basalt, M.ice, M.snowRoof, 'spire', M.ice);
+      addTower(cx + 32, cz - 26, y, 6.8, 19.5, M.basalt, M.ice, M.snowRoof, 'spire', M.ice);
+      // Side colonnade galleries (open walkways)
+      for (let i = 0; i < 4; i++) {
+        const pz = cz + 10 - i * 9.5;
+        levelPillar(cx - 24, pz, y, 1.0, 9.5, M.basalt, M.ice, true);
+        levelPillar(cx + 24, pz, y, 1.0, 9.5, M.basalt, M.ice, true);
+      }
+      // Approach braziers & cobalt war banners
+      for (const s of [-1, 1]) {
+        addBrazier(cx + s * 8.0, cz + 32, y, M.basaltDark, M.flame);
+        addBrazier(cx + s * 9.5, cz + 11, y, M.basaltDark, M.flame);
+        addBrazier(cx + s * 9.5, cz - 5,  y, M.basaltDark, M.flame);
+        addBanner(cx + s * 11.5, cz + 28, y, s > 0 ? Math.PI : 0, M.varionCloth, M.basaltDark);
+        addBanner(cx + s * 15.0, cz + 2,  y, s > 0 ? Math.PI : 0, M.varionCloth, M.basaltDark);
+      }
+      // Enterable Grand Hall of the Guardians
+      addEnterableHall(cx, cz - 22, y, 18.0, 21.0, 11.0, M.basalt, M.ice, M.snowRoof, M.ice, 'gable');
+      // Sculpted glacial crystal monoliths ringing outer perimeter
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.4;
+        if (Math.sin(a) > 0.55 && Math.abs(Math.cos(a)) < 0.55) continue;
+        const sx = cx + Math.cos(a) * 44, sz = cz + Math.sin(a) * 44;
+        part(root, gCone, M.ice, sx, y + 6.5, sz, 2.4, 15.5, 2.4, 0.08, a, -0.06);
+      }
+      addPointLight(cx, y + 14, cz + 12, 0x99e8ff, 4.5, 78);
+    }
+
+    function buildVarionOutpost(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 26, M.pavVarion, M.ice);
+      addOpenGatehouse(cx, cz + 16, y, 0, 12.0, 9.5, M.basalt, M.ice, M.snowRoof, M.ice, 'spire');
+      addEnterableHall(cx, cz - 10, y, 13.0, 14.0, 8.0, M.basalt, M.ice, M.snowRoof, M.flame, 'gable');
+      addBrazier(cx - 6.5, cz + 10, y, M.basaltDark, M.flame);
+      addBrazier(cx + 6.5, cz + 10, y, M.basaltDark, M.flame);
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. ZAHIR — Symmetrical Level Golden Sun-City
+    // -----------------------------------------------------------------------
+    function buildZahirCity(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 50, M.pavZahir, M.gold);
+      part(root, gBox, M.pavZahir, cx, y - 0.1, cz + 18, 12, 0.32, 40, 0, 0, 0, false);
+      // Grand Solar Pylon Gatehouse (15m wide open entry)
+      addOpenGatehouse(cx, cz + 20, y, 0, 15.0, 13.0, M.sandstone, M.gold, M.lapis, M.gold, 'pylon');
+      // Twin Golden-Tipped Obelisks & braziers flanking approach
+      for (const s of [-1, 1]) {
+        const ox = cx + s * 11.5, oz = cz + 29;
+        const top = levelBox(ox, oz, y, 2.4, 15.5, 2.4, M.sandDark, 0, true);
+        part(root, gCone, M.gold, ox, top + 1.8, oz, 1.8, 3.6, 1.8, 0, Math.PI * 0.25, 0);
+        addBrazier(cx + s * 7.5, cz + 26, y, M.sandDark, M.flame);
+        addBrazier(cx + s * 9.0, cz + 8,  y, M.sandDark, M.flame);
+        addBanner(cx + s * 10.5, cz + 12, y, 0, M.zahirCloth, M.gold);
+      }
+      // Hypostyle Sun-Colonnade lining the level plaza
+      for (let i = 0; i < 4; i++) {
+        const pz = cz + 11 - i * 7.2;
+        levelPillar(cx - 17.5, pz, y, 1.1, 10.0, M.sandstone, M.gold, true);
+        levelPillar(cx + 17.5, pz, y, 1.1, 10.0, M.sandstone, M.gold, true);
+      }
+      // Enterable Grand Solar Ziggurat Sanctuary
+      addEnterableHall(cx, cz - 22, y, 19.0, 20.0, 11.0, M.sandstone, M.gold, M.sandDark, M.gold, 'ziggurat');
+      // 4 Turquoise-Domed Minaret Towers at corners
+      addTower(cx - 30, cz + 16, y, 6.0, 16.0, M.sandstone, M.gold, M.lapis, 'dome', M.flame);
+      addTower(cx + 30, cz + 16, y, 6.0, 16.0, M.sandstone, M.gold, M.lapis, 'dome', M.flame);
+      addTower(cx - 30, cz - 24, y, 6.4, 18.5, M.sandstone, M.gold, M.lapis, 'dome', M.flame);
+      addTower(cx + 30, cz - 24, y, 6.4, 18.5, M.sandstone, M.gold, M.lapis, 'dome', M.flame);
+      // Crimson Silk Pavilions
+      for (const s of [-1, 1]) {
+        const px = cx + s * 28, pz = cz - 2;
+        part(root, gCone, M.zahirCloth, px, y + 5.8, pz, 5.2, 2.5, 5.2, 0, Math.PI * 0.25, 0);
+        for (const dx of [-3.0, 3.0]) for (const dz of [-3.0, 3.0]) {
+          part(root, gCyl, M.woodDock, px + dx, y + 2.5, pz + dz, 0.18, 5.2, 0.18);
+        }
+      }
+      addPointLight(cx, y + 14, cz + 8, 0xffcc70, 4.5, 80);
+    }
+
+    function buildZahirOasis(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 28, M.pavZahir, M.gold);
+      addOpenGatehouse(cx, cz + 16, y, 0, 12.0, 10.0, M.sandstone, M.gold, M.lapis, M.gold, 'dome');
+      addEnterableHall(cx, cz - 10, y, 14.0, 14.0, 8.5, M.sandstone, M.lapis, M.lapis, M.gold, 'dome');
+    }
+
+    // -----------------------------------------------------------------------
+    // 3. MIRAVEL — Level Mediterranean White-Stone & Terracotta Harbor
+    // -----------------------------------------------------------------------
+    function buildMiravelHarbor(cx, cz) {
+      const y = groundY(cx, cz);
+      // Keep (-1065, 1140) completely open on the level stone waterfront square!
+      addCourtyardFloor(cx, cz, y, 44, M.pavMiravel, M.navyTrim);
+      // Towering 34m Striped Coastal Lighthouse
+      const lx = cx + 30, lz = cz + 14;
+      part(root, gCyl, M.whiteStone, lx, y + 14.0, lz, 3.8, 30.0, 3.8);
+      part(root, gCyl, M.navyTrim, lx, y + 11.0, lz, 4.05, 3.8, 4.05);
+      part(root, gCyl, M.navyTrim, lx, y + 20.5, lz, 4.05, 3.8, 4.05);
+      const beacon = part(root, gCyl, M.arcane, lx, y + 29.8, lz, 2.8, 3.8, 2.8, 0, 0, 0, false);
+      anims.push({ type: 'spin', mesh: beacon, rx: 0, ry: 1.2, rz: 0 });
+      part(root, gSphere, M.navyTrim, lx, y + 32.0, lz, 3.4, 3.6, 3.4);
+      registerCollider(lx - 3.8, y - 2, lz - 3.8, lx + 3.8, y + 30, lz + 3.8, { kind: 'kbs_v3_lighthouse' });
+      addPointLight(lx, y + 30.5, lz, 0x80ebff, 6.0, 105);
+
+      // North Grand Maritime Arch & Terracotta-Roofed Guild Hall to the West
+      addOpenGatehouse(cx + 4, cz - 26, y, 0, 14.0, 11.5, M.whiteStone, M.navyTrim, M.terracotta, M.arcane, 'dome');
+      addEnterableHall(cx - 24, cz - 4, y, 16.0, 18.0, 9.5, M.whiteStone, M.navyTrim, M.terracotta, M.arcane, 'gable');
+      addTower(cx - 26, cz + 22, y, 6.2, 14.5, M.whiteStone, M.navyTrim, M.terracotta, 'spire', M.flame);
+      addTower(cx + 30, cz - 18, y, 6.2, 15.5, M.whiteStone, M.navyTrim, M.terracotta, 'dome', M.arcane);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + 0.5;
+        addBrazier(cx + 6 + Math.cos(a) * 20, cz + Math.sin(a) * 20, y, M.navyTrim, i % 2 === 0 ? M.arcane : M.flame);
+      }
+      // Moored wooden galleons in the harbor bay
+      addGalleon(cx + 36, cz + 46, -0.7, 1.05);
+      addGalleon(cx - 12, cz + 50, 0.45, 0.95);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. ARCADIA — Unified Level Celestial Marble Capital RIGHT AT (0, -60)!
+    // -----------------------------------------------------------------------
+    function buildArcadiaCapital(cx, cz) {
+      const y = groundY(cx, cz);
+      // Grand circular gleaming marble plaza (Fast Travel lands at center (0,-60)!)
+      addCourtyardFloor(cx, cz, y, 54, M.pavArcadia, M.gold);
+      // 4 Cardinal Monumental Marble & Gold Triumphal Arches (14m wide open passages)
+      addOpenGatehouse(cx, cz + 26, y, 0, 14.0, 13.5, M.marble, M.gold, M.gold, M.arcane, 'dome');
+      addOpenGatehouse(cx, cz - 26, y, 0, 14.0, 13.5, M.marble, M.gold, M.gold, M.arcane, 'dome');
+      addOpenGatehouse(cx + 26, cz, y, Math.PI * 0.5, 14.0, 13.5, M.marble, M.gold, M.gold, M.arcane, 'dome');
+      addOpenGatehouse(cx - 26, cz, y, Math.PI * 0.5, 14.0, 13.5, M.marble, M.gold, M.gold, M.arcane, 'dome');
+
+      // 4 Diagonal Golden-Domed Imperial Spire Towers + Arcane Braziers
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        addTower(cx + sx * 28, cz + sz * 28, y, 6.8, 21.0, M.marble, M.gold, M.gold, 'dome', M.arcane);
+        addBrazier(cx + sx * 13, cz + sz * 13, y, M.marbleTrim, M.arcane);
+      }
+
+      // Enterable Domed Sanctuary right past North Arch
+      addEnterableHall(cx, cz - 48, y, 19.0, 21.0, 12.5, M.marble, M.gold, M.marbleTrim, M.arcane, 'dome');
+
+      // Iconic Rotating Golden & Arcane Astrolabe high above the central marble plaza
+      const skyY = y + 27.5;
+      const r1 = part(root, gTorus, M.gold, cx, skyY, cz, 15.5, 15.5, 15.5, 0.45, 0.2, 0.3, false);
+      const r2 = part(root, gTorus, M.arcane, cx, skyY, cz, 11.5, 11.5, 11.5, -0.55, 0.8, -0.2, false);
+      const r3 = part(root, gTorus, M.gold, cx, skyY, cz, 7.6, 7.6, 7.6, 0.85, -0.4, 0.6, false);
+      const core = part(root, gOct, M.arcane, cx, skyY, cz, 2.6, 4.4, 2.6, 0, 0, 0, false);
+      anims.push({ type: 'spin', mesh: r1, rx: 0.08, ry: 0.22, rz: 0.05 });
+      anims.push({ type: 'spin', mesh: r2, rx: -0.14, ry: -0.32, rz: 0.11 });
+      anims.push({ type: 'spin', mesh: r3, rx: 0.21, ry: 0.45, rz: -0.15 });
+      anims.push({ type: 'spin', mesh: core, rx: 0, ry: 0.8, rz: 0 });
+      addPointLight(cx, skyY, cz, 0xa8f2ff, 5.5, 100);
+    }
+
+    function buildArcadiaSpireSanctuary(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 36, M.pavArcadia, M.gold);
+      addEnterableHall(cx, cz, y, 18.0, 20.0, 12.5, M.marble, M.gold, M.marbleTrim, M.arcane, 'dome');
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        addTower(cx + sx * 22, cz + sz * 22, y, 5.6, 17.5, M.marble, M.gold, M.gold, 'dome', M.arcane);
+      }
+    }
+
+    function buildArcadiaArchive(cx, cz) {
+      const y = groundY(cx, cz);
+      addCourtyardFloor(cx, cz, y, 28, M.pavArcadia, M.gold);
+      addEnterableHall(cx, cz, y, 16.0, 16.0, 11.0, M.marble, M.gold, M.marbleTrim, M.arcane, 'dome');
+      addBrazier(cx - 8, cz + 11, y, M.marbleTrim, M.arcane);
+      addBrazier(cx + 8, cz + 11, y, M.marbleTrim, M.arcane);
+    }
+
+    // Dispatch exact bespoke builds by landmark ID
+    const built = new Set();
+    for (const lm of _kbsLandmarks) {
+      if (!lm || built.has(lm.id)) continue;
+      built.add(lm.id);
+      if (lm.id === 'guardian_citadel') buildVarionCitadel(lm.x, lm.z);
+      else if (lm.id === 'frost_ember' || lm.id === 'silent_winds') buildVarionOutpost(lm.x, lm.z);
+      else if (lm.id === 'sunken_city') buildZahirCity(lm.x, lm.z);
+      else if (lm.id === 'oasis_mirrors') buildZahirOasis(lm.x, lm.z);
+      else if (lm.id === 'blue_flame_harbor') buildMiravelHarbor(lm.x, lm.z);
+      else if (lm.id === 'unsinkable_ship') addGalleon(lm.x, lm.z, 0.35, 1.85);
+      else if (lm.id === 'terraces_dusk') buildArcadiaCapital(lm.x, lm.z);
+      else if (lm.id === 'spire_fifth_gate') buildArcadiaSpireSanctuary(lm.x, lm.z);
+      else if (lm.id === 'grand_archive') buildArcadiaArchive(lm.x, lm.z);
+    }
+
+    scene.add(root);
+    return anims;
+  }
+  // KBS_KINGDOM_OVERHAUL_V2_END
 
   return {
     group,

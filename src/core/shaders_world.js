@@ -311,14 +311,17 @@ export function createTerrainMaterial(shared, options = {}) {
     },
     vertexShader: /* glsl */`
       attribute vec4 aBiome;
+      attribute float aRoad;
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying vec4 vBiome;
+      varying float vRoad;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vBiome = aBiome;
+        vRoad = aRoad;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
@@ -327,6 +330,7 @@ export function createTerrainMaterial(shared, options = {}) {
       varying vec3 vWorldPos;
       varying vec3 vNormal;
       varying vec4 vBiome;
+      varying float vRoad;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uAmbientColor;
@@ -348,6 +352,7 @@ export function createTerrainMaterial(shared, options = {}) {
         float camDist = length(cameraPosition - vWorldPos);
         float detailFade = 1.0 - smoothstep(45.0, 340.0, camDist);
         float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+        float road = clamp(vRoad, 0.0, 1.0);
 
         float w0 = clamp(vBiome.x, 0.0, 1.0);
         float w1 = clamp(vBiome.y, 0.0, 1.0);
@@ -368,35 +373,64 @@ export function createTerrainMaterial(shared, options = {}) {
         if (w3 > 0.001) { albedo += kbsTriplanar(uAlbedoAtlas, 3, vWorldPos, N, scale).rgb * w3; nTs += kbsTriplanar(uNormalAtlas, 3, vWorldPos, N, scale).rgb * w3; orm += kbsTriplanar(uOrmAtlas, 3, vWorldPos, N, scale) * w3; }
         if (w4 > 0.001) { albedo += kbsTriplanar(uAlbedoAtlas, 4, vWorldPos, N, scale * 0.75).rgb * w4; nTs += kbsTriplanar(uNormalAtlas, 4, vWorldPos, N, scale * 0.75).rgb * w4; orm += kbsTriplanar(uOrmAtlas, 4, vWorldPos, N, scale * 0.75) * w4; }
 
+        // --- Slope/road/elevation splatting (prevents stretched grass on cliffs) ---
+        float cliffMask = smoothstep(0.72, 0.84, slope); // steep => cliff rock
+        float gentleMask = 1.0 - smoothstep(0.18, 0.30, slope); // walkable gentle slopes
+        float roadCore = smoothstep(0.18, 0.70, road);
+        float roadEdge = smoothstep(0.02, 0.25, road) * (1.0 - roadCore);
+
+        // Richer grass/meadow on gentle slopes (lift dark/muddy response).
+        vec3 meadow = albedo * vec3(1.18, 1.24, 1.05) + vec3(0.03, 0.05, 0.02);
+        float meadowNoise = kbsNoise2(vWorldPos.xz * 0.035) * 0.5 + kbsNoise2(vWorldPos.xz * 0.12) * 0.5;
+        meadow *= 0.92 + meadowNoise * 0.20;
+        albedo = mix(albedo, meadow, gentleMask * (1.0 - road) * (0.35 + w0 * 0.35 + w4 * 0.15));
+
+        // Cliff rock on steep slopes (grey/brown, no grass stretch).
+        vec3 cliffRock = vec3(0.34, 0.31, 0.28) * (0.75 + kbsNoise2(vWorldPos.xz * 0.06) * 0.35);
+        cliffRock = mix(cliffRock, vec3(0.46, 0.42, 0.38), w1 * 0.55);
+        cliffRock = mix(cliffRock, vec3(0.52, 0.40, 0.30), w2 * 0.35);
+        albedo = mix(albedo, cliffRock, cliffMask * (1.0 - roadCore * 0.85));
+
+        // Warm packed dirt/cobble roads, visible from afar.
+        vec3 roadColor = vec3(0.46, 0.36, 0.26) * (0.82 + kbsNoise2(vWorldPos.xz * 0.18) * 0.22);
+        roadColor += vec3(0.05, 0.04, 0.03) * sin(vWorldPos.x * 0.8 + vWorldPos.z * 0.6);
+        albedo = mix(albedo, roadColor, clamp(roadCore * 0.92 + roadEdge * 0.35, 0.0, 0.95));
+
+        // Soft gradual snowline only at high elevations.
+        float snowLine = smoothstep(210.0, 290.0, vWorldPos.y) * (0.45 + w1 * 0.75);
+        snowLine *= smoothstep(0.55, 0.85, N.y);
+        snowLine *= (1.0 - roadCore * 0.9);
+        albedo = mix(albedo, vec3(0.84, 0.90, 0.96), clamp(snowLine, 0.0, 0.88));
+
         // Distance-attenuated micro normal perturbation kills distant hill moire.
         N = normalize(N + (nTs * 2.0 - 1.0) * (0.20 * detailFade));
         float strata = 0.5 + 0.5 * sin(vWorldPos.y * 0.22 + kbsFbm(vWorldPos.xz * 0.03) * 3.0);
-        albedo *= mix(1.0, 0.80 + strata * 0.28, smoothstep(0.28, 0.75, slope) * detailFade);
+        albedo *= mix(1.0, 0.82 + strata * 0.24, smoothstep(0.28, 0.75, slope) * detailFade);
         // Low-frequency world color patches replace micro contrast at range.
         float macro = kbsNoise2(vWorldPos.xz * 0.011) * 0.65 + kbsNoise2(vWorldPos.xz * 0.037) * 0.35;
-        albedo *= (0.88 + macro * 0.24) * (0.93 + orm.b * 0.14);
+        albedo *= (0.92 + macro * 0.22) * (0.95 + orm.b * 0.12);
 
         float ndl = max(dot(N, normalize(uSunDir)), 0.0);
-        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.35) / 1.35, 0.0, 1.0);
-        // Twilight fill + cool counter-key keep landmarks and slopes readable.
-        vec3 fillDir = normalize(vec3(-uSunDir.x, 0.55, -uSunDir.z));
+        float wrap = clamp((dot(N, normalize(uSunDir)) + 0.45) / 1.45, 0.0, 1.0);
+        // Brighter, readable daylight fill (fix dark/muddy valleys).
+        vec3 fillDir = normalize(vec3(-uSunDir.x, 0.65, -uSunDir.z));
         float counterFill = max(dot(N, fillDir), 0.0);
         vec3 diffuse = albedo * (
-          uAmbientColor * (0.72 + 0.34 * N.y + counterFill * 0.28) +
-          uSunColor * wrap * 1.34
+          uAmbientColor * (0.95 + 0.40 * N.y + counterFill * 0.34) +
+          uSunColor * wrap * 1.45
         );
         vec3 H = normalize(normalize(uSunDir) + V);
-        float spec = pow(max(dot(N, H), 0.0), mix(8.0, 96.0, 1.0 - orm.r)) * (0.08 + orm.g * 0.55) * ndl * mix(0.15, 1.0, detailFade);
+        float roadSpecBoost = roadCore * 0.25;
+        float spec = pow(max(dot(N, H), 0.0), mix(10.0, 90.0, 1.0 - orm.r)) * (0.10 + orm.g * 0.55 + roadSpecBoost) * ndl * mix(0.18, 1.0, detailFade);
         vec3 color = diffuse + uSunColor * spec;
 
         // Specular micro-sparkle strictly near camera on snowdrifts & star-sand.
-        // Fixed world-space hash so sparkles never swim with camera movement.
         float sparkleCell = kbsHash21(floor(vWorldPos.xz * 5.0));
         float sparkleNear = 1.0 - smoothstep(12.0, 55.0, camDist);
         float sparkle = pow(sparkleCell, 28.0) * (w1 + w2) * max(dot(N, V), 0.0) * 1.2 * sparkleNear;
         color += mix(vec3(0.72, 0.90, 1.0), vec3(1.0, 0.84, 0.52), w2 / max(w1 + w2, 0.001)) * sparkle;
 
-        color += albedo * orm.a * vec3(0.45, 0.85, 1.0) * 0.7;
+        color += albedo * orm.a * vec3(0.45, 0.85, 1.0) * 0.45;
         float ancientMask = orm.a * 1.2 + smoothstep(0.35, 0.8, slope) * 0.12;
         color = kbsApplyEcho(color, vWorldPos, N, V, ancientMask);
         color = kbsApplyFog(color, vWorldPos, cameraPosition, uFogColor, uFogDensity);

@@ -137,6 +137,9 @@ const DIALOGUES = {
   }
 };
 
+// KBS_SILENCE_FIX_V1: allow both 'oren_chamber' and 'char_silence' IDs to open the Silence dialogue
+if (!DIALOGUES.char_silence && DIALOGUES.oren_chamber) DIALOGUES.char_silence = DIALOGUES.oren_chamber;
+
 export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
   const overlay = document.createElement('div');
   overlay.id = 'dialogue-overlay';
@@ -357,26 +360,54 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     return true;
   }
 
+  // KBS_QUESTS_FLOW_V1: Landmark discovery toast/counter + smooth q_cave -> q_echo flow
+  const _kbsLandmarkTargets = ['memory_library', 'guardian_citadel', 'sunken_city', 'unsinkable_ship', 'heart_spire'];
+  const _kbsLandmarkNames = {
+    memory_library: 'مكتبة الذكريات',
+    guardian_citadel: 'قلعة الحراس',
+    sunken_city: 'المدينة الغارقة',
+    unsinkable_ship: 'السفينة التي لا تغرق',
+    heart_spire: 'برج القلب'
+  };
+
   function markLandmarkVisited(id) {
     if (!id) return;
-    if (id === 'memory_library' || id === 'guardian_citadel' || id === 'sunken_city' || id === 'unsinkable_ship' || id === 'heart_spire') {
+    if (_kbsLandmarkTargets.includes(id) && !state.visitedLandmarks[id]) {
       state.visitedLandmarks[id] = true;
+      const done = [];
+      const left = [];
+      for (let i = 0; i < _kbsLandmarkTargets.length; i++) {
+        const key = _kbsLandmarkTargets[i];
+        if (state.visitedLandmarks[key]) done.push(key);
+        else left.push(_kbsLandmarkNames[key]);
+      }
+      const tail = left.length ? ' — المتبقي: ' + left.join('، ') : '';
+      showToast(`تم اكتشاف: ${_kbsLandmarkNames[id]} (${done.length}/${_kbsLandmarkTargets.length})${tail}`);
+      if (audio && typeof audio.playUi === 'function') audio.playUi();
+      syncObjective();
     }
     const q = currentQuest();
     if (q && q.kind === 'visit') {
       let all = true;
-      for (let i = 0; i < q.targets.length; i++) { if (!state.visitedLandmarks[q.targets[i]]) { all = false; break; } }
+      for (let i = 0; i < q.targets.length; i++) {
+        if (!state.visitedLandmarks[q.targets[i]]) { all = false; break; }
+      }
       if (all) tryAdvance(q.id);
     }
   }
 
   function notifyEchoUsed(origin) {
-    const q = currentQuest();
-    if (!q || q.kind !== 'echo') return;
-    // near the five-eyed portal in Elora
+    if (!origin) return;
+    let q = currentQuest();
+    if (!q) return;
     const dx = origin.x - (-610);
     const dz = origin.z - (-150);
-    if (dx * dx + dz * dz < 90 * 90) tryAdvance(q.id);
+    if (dx * dx + dz * dz >= 90 * 90) return;
+    if (q.id === 'q_cave') {
+      tryAdvance('q_cave');
+      q = currentQuest();
+    }
+    if (q && q.kind === 'echo') tryAdvance(q.id);
   }
 
   function notifyInteract(result, playerPos) {
@@ -390,6 +421,12 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
       }
       if (result.type === 'story' && result.id === 'SCENE_01_ASH_VILLAGE' && DIALOGUES['nader_cottage']) {
         return openDialogue('nader_cottage');
+      }
+      if (result.type === 'puzzleSolved' && result.targetId === 'five_eyed_portal') {
+        const cq1 = currentQuest();
+        if (cq1 && cq1.id === 'q_cave') tryAdvance('q_cave');
+        const cq2 = currentQuest();
+        if (cq2 && cq2.id === 'q_echo') tryAdvance('q_echo');
       }
       // Generic landmark visits by id
       if (id) markLandmarkVisited(id);

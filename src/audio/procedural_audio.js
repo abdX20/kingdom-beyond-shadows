@@ -238,12 +238,22 @@ export function createProceduralAudio() {
     if (slot === 3) oscTone({ type: 'sine', freq: 220, t0: t0 + 0.05, dur: 0.5, gain: 0.05 });
   }
   function playEcho() { if (!ready()) return; const t0 = now(); oscTone({ type: 'sine', freq: 220, t0, dur: 1.4, gain: 0.05, slideTo: 880 }); oscTone({ type: 'triangle', freq: 440, t0: t0 + 0.1, dur: 1.1, gain: 0.035, slideTo: 1760 }); noiseBurst({ t0, dur: 0.6, gain: 0.02, hp: 1200, lp: 7000, bus: musicBus }); }
+
+  // Subtle resonant fast-travel chime (safe no-op when audio is suspended).
+  function playFastTravel() {
+    if (!ready()) return;
+    const t0 = now();
+    oscTone({ type: 'sine', freq: 392, t0, dur: 1.1, gain: 0.045, slideTo: 784 });
+    oscTone({ type: 'triangle', freq: 784, t0: t0 + 0.04, dur: 0.9, gain: 0.03, slideTo: 1176 });
+    oscTone({ type: 'sine', freq: 1176, t0: t0 + 0.12, dur: 0.7, gain: 0.018 });
+    noiseBurst({ t0, dur: 0.25, gain: 0.012, hp: 1800, lp: 8000, bus: musicBus });
+  }
   function playQuest() { if (!ready()) return; const t0 = now(); [392, 523.25, 659.25].forEach((f, i) => oscTone({ type: 'sine', freq: f, t0: t0 + i * 0.09, dur: 0.28, gain: 0.05 })); }
 
   return {
     resume, unlock, ensure, ready, setKingdom,
     setMaster, setMusic, setSfx, toggleMute, isMuted, getState,
     playUi, playFootstep, playLightWhoosh, playHeavyWhoosh, playImpact, playResonantChime,
-    playSword, playParry, playHit, playDodge, playGadget, playEcho, playQuest
+    playSword, playParry, playHit, playDodge, playGadget, playEcho, playFastTravel, playQuest
   };
 }

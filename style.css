@@ -722,6 +722,32 @@ button:disabled {
   .modal { max-height: 92vh; }
 }
 
+/* --------------------------------------------------------------------------
+   Fast-travel arrival flash (CSS-only animation; event-driven, zero per-frame JS)
+   -------------------------------------------------------------------------- */
+.fast-travel-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle at 50% 48%,
+    rgba(160, 245, 255, 0.42) 0%,
+    rgba(64, 196, 232, 0.20) 40%,
+    rgba(10, 60, 90, 0.08) 68%,
+    rgba(0, 0, 0, 0) 88%);
+}
+
+.fast-travel-flash.is-active {
+  animation: fast-travel-echo 680ms ease-out both;
+}
+
+@keyframes fast-travel-echo {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

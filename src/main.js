@@ -52,6 +52,7 @@ import { createProceduralAudio } from './audio/procedural_audio.js';
 import { createQuestDialogueSystem } from './systems/quests_dialogue.js';
 import { createWayfindingSystem } from './systems/wayfinding.js';
 import { createMenusAndHud } from './ui/menus_hud.js';
+import { FAST_TRAVEL_DESTINATIONS, FAST_TRAVEL_BY_ID, resolveFastTravelLanding } from './core/fast_travel.js';
 
 // Module-scope scratch objects: never allocate inside requestAnimationFrame.
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
@@ -68,8 +69,8 @@ const HEAVY_HOLD_SECONDS = 0.25;
 const PROFILER_INTERVAL = 0.25;
 // Perpetual twilight grading: keep HDR highlights on lanterns/Heart only.
 const TWILIGHT_EXPOSURE_SCALE = 0.92;
-const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.28;
-const TWILIGHT_BLOOM_THRESHOLD = 0.98;
+const TWILIGHT_BLOOM_STRENGTH_SCALE = 0.22;
+const TWILIGHT_BLOOM_THRESHOLD = 1.28;
 const INTERACT_NAMES = Object.freeze({
   rayan_workshop: 'char_rayan',
   abu_salim: 'char_abu_salim',
@@ -556,17 +557,17 @@ export class Engine {
     const envScene = new RoomEnvironment();
     this.envRenderTarget = pmremGenerator.fromScene(envScene, 0.04);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.55;
+    this.scene.environmentIntensity = 0.42;
     envScene.dispose();
     pmremGenerator.dispose();
 
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
-    const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 1.35);
+    const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 0.72);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xe2b57a, 1.05);
+    const key = new THREE.DirectionalLight(0xf0c98e, 1.15);
     key.position.copy(sunDir).multiplyScalar(SHADOW_LIGHT_DISTANCE);
     key.target.position.set(this.player.pos.x, this.player.feetY, this.player.pos.z);
     key.position.add(key.target.position);
@@ -755,6 +756,77 @@ export class Engine {
     this.meterPrompt.textContent = prompt || '';
   }
 
+  // KBS_KINGDOM_ATMOS_V2: Dynamic per-kingdom sun/fog/IBL + weather particles
+  _updateKingdomAtmosphere(dt) {
+    if (!this.player || !this.shared || !this.shared.uFogColor) return;
+    const step = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
+    if (!this._atmColors) {
+      this._atmColors = {
+        elora:   { fog: new THREE.Color(0x243b4d), dens: 0.00072, sky: new THREE.Color(0xb2d8f2), gnd: new THREE.Color(0x3a5238), sun: new THREE.Color(0xf0c98e), sunI: 1.05, pCol: new THREE.Color(0xffe082), vx: 0.4,  vy: 0.35,  vz: 0.3 },
+        varion:  { fog: new THREE.Color(0x6b8fb5), dens: 0.00084, sky: new THREE.Color(0xe6f4ff), gnd: new THREE.Color(0x5c758f), sun: new THREE.Color(0xdcf0ff), sunI: 1.05, pCol: new THREE.Color(0xffffff), vx: -1.8, vy: -4.2,  vz: 1.2 },
+        zahir:   { fog: new THREE.Color(0xb88d5a), dens: 0.00066, sky: new THREE.Color(0xffe7ba), gnd: new THREE.Color(0x8c633b), sun: new THREE.Color(0xffd78c), sunI: 1.20, pCol: new THREE.Color(0xffdfa3), vx: 3.4,  vy: -0.35, vz: 1.1 },
+        miravel: { fog: new THREE.Color(0x346f8a), dens: 0.00070, sky: new THREE.Color(0xc4f2ff), gnd: new THREE.Color(0x2c576b), sun: new THREE.Color(0xfff0d4), sunI: 1.05, pCol: new THREE.Color(0x9beeff), vx: 1.4,  vy: 0.25,  vz: -1.2 },
+        arcadia: { fog: new THREE.Color(0x4a3f75), dens: 0.00060, sky: new THREE.Color(0xf2e4ff), gnd: new THREE.Color(0x655a82), sun: new THREE.Color(0xffe9c7), sunI: 1.12, pCol: new THREE.Color(0xa6f6ff), vx: 0.2,  vy: 1.55,  vz: -0.2 }
+      };
+    }
+    const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
+    const pal = this._atmColors[k ? k.id : 'elora'] || this._atmColors.elora;
+    const tLerp = 0.045;
+
+    this.shared.uFogColor.value.lerp(pal.fog, tLerp);
+    if (this.shared.uFogDensity) {
+      this.shared.uFogDensity.value += (pal.dens - this.shared.uFogDensity.value) * tLerp;
+    }
+    if (this.scene && this.scene.fog) {
+      this.scene.fog.color.copy(this.shared.uFogColor.value);
+      if (this.shared.uFogDensity) this.scene.fog.density = this.shared.uFogDensity.value;
+    }
+    if (this.hemiLight) {
+      this.hemiLight.color.lerp(pal.sky, tLerp);
+      this.hemiLight.groundColor.lerp(pal.gnd, tLerp);
+    }
+    if (this.keyLight) {
+      this.keyLight.color.lerp(pal.sun, tLerp);
+      this.keyLight.intensity += (pal.sunI - this.keyLight.intensity) * tLerp;
+    }
+
+    if (!this._kbsAtmosPts && this.scene) {
+      const N = 420;
+      const arr = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) {
+        arr[i * 3]     = (Math.random() - 0.5) * 76;
+        arr[i * 3 + 1] = (Math.random() - 0.2) * 32;
+        arr[i * 3 + 2] = (Math.random() - 0.5) * 76;
+      }
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      const pMat = new THREE.PointsMaterial({
+        color: 0xffffff, size: 0.42, transparent: true, opacity: 0.72,
+        depthWrite: false, blending: THREE.AdditiveBlending
+      });
+      const pts = new THREE.Points(pGeo, pMat);
+      pts.frustumCulled = false;
+      this.scene.add(pts);
+      this._kbsAtmosPts = { pts, arr, attr: pGeo.attributes.position, mat: pMat, count: N };
+    }
+    if (this._kbsAtmosPts) {
+      const P = this._kbsAtmosPts;
+      P.mat.color.lerp(pal.pCol, tLerp);
+      const px = this.player.pos.x, py = this.player.feetY + 8, pz = this.player.pos.z;
+      const a = P.arr;
+      const dvx = pal.vx * step, dvy = pal.vy * step, dvz = pal.vz * step;
+      for (let i = 0; i < P.count; i++) {
+        const i3 = i * 3;
+        let x = a[i3] + dvx, y = a[i3 + 1] + dvy, z = a[i3 + 2] + dvz;
+        if (x < px - 38) x += 76; else if (x > px + 38) x -= 76;
+        if (z < pz - 38) z += 76; else if (z > pz + 38) z -= 76;
+        if (y < py - 14) y += 30; else if (y > py + 16) y -= 30;
+        a[i3] = x; a[i3 + 1] = y; a[i3 + 2] = z;
+      }
+      P.attr.needsUpdate = true;
+    }
+  }
+
   disposeComposer() {
     if (this.composer !== null && this.composer !== undefined) {
       this.composer.dispose();
@@ -912,6 +984,61 @@ export class Engine {
     }, 4200);
   }
 
+  triggerFastTravelFlash() {
+    let el = this.fastTravelFlashEl;
+    if (!el) {
+      el = document.getElementById('fast-travel-flash');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'fast-travel-flash';
+        el.className = 'fast-travel-flash';
+        el.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(el);
+      }
+      this.fastTravelFlashEl = el;
+    }
+    // Replay the CSS-only cyan flash/fade without per-frame JS allocations.
+    el.classList.remove('is-active');
+    void el.offsetWidth;
+    el.classList.add('is-active');
+  }
+
+  getFastTravelDestinations() {
+    return FAST_TRAVEL_DESTINATIONS;
+  }
+
+  fastTravelTo(destinationId) {
+    const dest = FAST_TRAVEL_BY_ID[destinationId];
+    if (!dest || !this.worldReady || !this.playerController || !this.terrain) return false;
+    if (this.quests && typeof this.quests.isActive === 'function' && this.quests.isActive()) return false;
+
+    // Resolve to a validated, open, walkable landing (nudges away from colliders/water).
+    const landing = resolveFastTravelLanding(dest, this.terrain, this.spatialHash3D);
+    const yaw = Number.isFinite(landing.yaw) ? landing.yaw : this.player.yaw;
+
+    // Teleport player (pre-warms chunks, exits sailing, cancels combat/motion,
+    // snaps player/avatar/spring-arm camera to solid ground).
+    this.playerController.teleportTo(landing.x, landing.z, yaw);
+
+    // Move active companions to safe ground beside Nader.
+    if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
+      this.ai.warpCompanionsTo(landing.x, landing.z, yaw);
+    }
+
+    // Keep shared player position, shadow frustum and physics accumulator in sync.
+    this.shared.uPlayerPos.value.copy(this.player.pos);
+    if (typeof this.updateShadowFrustum === 'function') this.updateShadowFrustum();
+    this.accumulator = 0;
+
+    // Arrival feedback: cyan flash, Arabic toast, subtle resonant chime.
+    this.triggerFastTravelFlash();
+    this.showToast(t('map_fast_travel_arrived', { name: t(dest.nameKey) }));
+    if (this.audio && typeof this.audio.playFastTravel === 'function') {
+      try { this.audio.playFastTravel(); } catch (_) { /* AudioContext may be suspended */ }
+    }
+    return true;
+  }
+
   triggerEcho(origin, radius = COMBAT.echoRadius) {
     this.echoTimer = COMBAT.echoDuration;
     this.echoElapsed = 0;
@@ -999,7 +1126,7 @@ export class Engine {
     } else if (result.type === 'fifthGate') {
       this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
     } else if (result.type === 'puzzleSolved') {
-      this.showToast(t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
+      this.showToast(result.message || t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
       if (this.quests) this.quests.notifyInteract(result, this.player.pos);
     } else if (result.type === 'secretReveal') {
       this.chromaticPulse.value = 0.8;
@@ -1027,7 +1154,7 @@ export class Engine {
     } else if (result.type === 'gate') {
       this.showToast(result.message || t('hud_quest_updated', { objective: t('hud_active_quest') }));
     } else if (result.type === 'bell' || result.type === 'chime' || result.type === 'puzzle') {
-      this.showToast(t('hud_quest_updated', { objective: t('hud_active_quest') }));
+      this.showToast(result.message || t('hud_quest_updated', { objective: t('hud_active_quest') }));
     } else {
       const label = this.formatInteractLabel(result);
       if (label) this.showToast(label);
@@ -1074,6 +1201,8 @@ export class Engine {
       if (this.quests) this.quests.update(dt, this.player ? this.player.pos : null);
       return;
     }
+    // KBS_QUEST_TICK_V1: Keep proximity quests (reach/visit) updating during active gameplay
+    if (this.quests) this.quests.update(dt, this.player ? this.player.pos : null);
 
     this.echoCooldown = Math.max(0, this.echoCooldown - dt);
     const interactResult = this.input.pressedAction(ACTIONS.interact) ? this.handleInteract() : null;
@@ -1252,6 +1381,7 @@ export class Engine {
     this.echoPass.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
     this.echoPass.uniforms.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
     this.echoPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
+    this._updateKingdomAtmosphere(frameDt);
     this.composer.render(frameDt);
   }
 

@@ -4,6 +4,7 @@
  */
 import { t } from '../data/locale_ar.js';
 import { ACTIONS, GRAPHICS_PRESETS, KEYBINDINGS } from '../core/config.js';
+import { FAST_TRAVEL_DESTINATIONS } from '../core/fast_travel.js';
 
 const SAVE_KEY = 'kbs_m4_save_v1';
 
@@ -16,6 +17,7 @@ const KEY_LABELS = Object.freeze({
   ShiftLeft: 'key_shift',
   ShiftRight: 'key_shift',
   ControlLeft: 'key_ctrl',
+  KeyC: 'key_c',
   ControlRight: 'key_ctrl',
   Space: 'key_space',
   Tab: 'key_tab',
@@ -124,15 +126,33 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     .kbs-modal{width:min(760px,94vw);max-height:86vh;overflow:auto;padding:22px 22px 18px;}
     .kbs-list{margin:8px 0 0 0;padding:0 18px 0 0;line-height:1.9;}
     .kbs-muted{color:#b9c6d8;font-size:13px;}
-    .kbs-map{width:min(760px,92vw);height:min(520px,70vh);background:rgba(7,10,18,.92);border:1px solid rgba(127,230,255,.25);border-radius:10px;position:relative;overflow:hidden;}
-    .kbs-map .dot{position:absolute;width:10px;height:10px;border-radius:50%;transform:translate(-50%,-50%);background:#7fe6ff;box-shadow:0 0 10px #7fe6ff;}
-    .kbs-map .king{position:absolute;transform:translate(-50%,-50%);color:#e8d9b0;font-size:12px;white-space:nowrap;text-shadow:0 1px 6px #000;}
+    .kbs-map-layout{display:flex;gap:14px;align-items:stretch;flex-wrap:wrap;direction:rtl;}
+    .kbs-map{flex:1 1 420px;min-width:min(420px,92vw);height:min(520px,68vh);background:rgba(7,10,18,.92);border:1px solid rgba(127,230,255,.25);border-radius:10px;position:relative;overflow:hidden;}
+    .kbs-map .dot{position:absolute;left:50%;top:50%;width:10px;height:10px;border-radius:50%;transform:translate(-50%,-50%);background:#7fe6ff;box-shadow:0 0 10px #7fe6ff;transition:transform .12s ease, box-shadow .12s ease, background .12s ease;}
+    .kbs-map .king{position:absolute;transform:translate(-50%,-50%);color:#e8d9b0;font-size:12px;white-space:nowrap;text-shadow:0 1px 6px #000;pointer-events:none;}
     .kbs-map .player{background:#f2d79f;box-shadow:0 0 12px #f2d79f;width:12px;height:12px;}
     .kbs-map .quest{position:absolute;width:14px;height:14px;transform:translate(-50%,-50%) rotate(45deg);background:#ffd97a;box-shadow:0 0 16px #ffd97a,0 0 28px rgba(255,217,122,.6);border:1px solid #fff4d6;animation:kbs-map-pulse 1.2s ease-in-out infinite;}
     .kbs-map .quest-label{position:absolute;transform:translate(-50%,-160%);color:#ffe9b0;font-size:11px;white-space:nowrap;text-shadow:0 1px 6px #000;}
-    .kbs-map .arrow{position:absolute;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:14px solid #f2d79f;transform-origin:50% 72%;filter:drop-shadow(0 0 6px #f2d79f);}
-    .kbs-map .north{position:absolute;top:6px;left:50%;transform:translateX(-50%);color:#f2d79f;font-size:12px;font-weight:700;text-shadow:0 1px 6px #000;}
-    .kbs-map .label{position:absolute;transform:translate(-50%,-50%);color:#c8d9ec;font-size:10px;white-space:nowrap;text-shadow:0 1px 5px #000;pointer-events:none;}
+    .kbs-map .arrow{position:absolute;width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:14px solid #f2d79f;transform-origin:50% 72%;filter:drop-shadow(0 0 6px #f2d79f);pointer-events:none;}
+    .kbs-map .north{position:absolute;top:6px;left:50%;transform:translateX(-50%);color:#f2d79f;font-size:12px;font-weight:700;text-shadow:0 1px 6px #000;pointer-events:none;}
+    .kbs-map-mark{position:absolute;width:26px;height:26px;border:0;padding:0;margin:0;background:transparent;border-radius:50%;transform:translate(-50%,-50%);cursor:pointer;z-index:3;}
+    .kbs-map-mark .label{position:absolute;left:50%;top:calc(100% + 2px);transform:translateX(-50%);color:#c8d9ec;font-size:10px;white-space:nowrap;text-shadow:0 1px 5px #000;pointer-events:none;}
+    .kbs-map-mark:hover .dot,.kbs-map-mark:focus-visible .dot{background:#fff4bf;box-shadow:0 0 14px #7fe6ff,0 0 28px rgba(127,230,255,.85);transform:translate(-50%,-50%) scale(1.45);}
+    .kbs-map-mark:hover .label,.kbs-map-mark:focus-visible .label{color:#fff4d6;}
+    .kbs-map-mark:focus-visible{outline:1px solid rgba(127,230,255,.8);outline-offset:2px;}
+    .kbs-map-tip{position:absolute;left:50%;bottom:calc(100% + 4px);transform:translateX(-50%);background:rgba(8,12,21,.96);color:#f2e7cf;border:1px solid rgba(127,230,255,.35);border-radius:8px;padding:6px 9px;font-size:11px;line-height:1.6;white-space:nowrap;opacity:0;pointer-events:none;box-shadow:0 8px 18px rgba(0,0,0,.35);transition:opacity .12s ease;direction:rtl;text-align:right;z-index:4;}
+    .kbs-map-mark.is-below .kbs-map-tip{bottom:auto;top:calc(100% + 4px);}
+    .kbs-map-mark.tip-start .kbs-map-tip{left:0;transform:none;}
+    .kbs-map-mark.tip-end .kbs-map-tip{left:auto;right:0;transform:none;}
+    .kbs-map-tip-action{color:#7fe6ff;}
+    .kbs-map-mark:hover .kbs-map-tip,.kbs-map-mark:focus-visible .kbs-map-tip{opacity:1;}
+    .kbs-travel-list{width:min(280px,100%);min-width:220px;display:flex;flex-direction:column;gap:6px;max-height:min(520px,68vh);overflow:auto;padding:2px;direction:rtl;}
+    .kbs-travel-head{color:#f2d79f;font-size:14px;font-weight:700;padding:4px 2px 8px;border-bottom:1px solid rgba(217,178,106,.28);margin-bottom:2px;text-align:right;}
+    .kbs-travel-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:9px 10px;border-radius:9px;border:1px solid rgba(127,230,255,.16);background:rgba(255,255,255,.03);color:#f2e7cf;font:13px Cairo,Tahoma,sans-serif;cursor:pointer;text-align:right;}
+    .kbs-travel-item:hover,.kbs-travel-item:focus-visible{background:rgba(127,230,255,.1);border-color:rgba(127,230,255,.55);outline:none;}
+    .kbs-travel-item.is-here{border-color:rgba(242,215,159,.5);}
+    .kbs-travel-name{color:#f2e7cf;}
+    .kbs-travel-dist{color:#9fdcff;font-size:12px;white-space:nowrap;direction:ltr;}
     .kbs-ctrl-group{margin:10px 0 12px;}
     .kbs-ctrl-cat{color:#f2d79f;font-size:13px;font-weight:700;border-bottom:1px solid rgba(217,178,106,.28);padding-bottom:4px;margin-bottom:6px;}
     .kbs-ctrl-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 0;font-size:13px;}
@@ -447,47 +467,91 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       { name: t('kingdom_miravel'), x: -850, z: 1275 },
       { name: t('kingdom_arcadia'), x: 0, z: -50 }
     ];
-    const marks = [
-      { name: t('poi_ash_village'), x: -1220, z: -340 },
-      { name: t('poi_clocktower'), x: -1040, z: 120 },
-      { name: t('poi_eastern_cave'), x: -610, z: -150 },
-      { name: t('poi_memory_library'), x: -860, z: 390 },
-      { name: t('poi_guardian_citadel'), x: 640, z: -1280 },
-      { name: t('poi_sunken_city'), x: 1280, z: 620 },
-      { name: t('poi_unsinkable_ship'), x: -1450, z: 1750 },
-      { name: t('poi_heart_spire'), x: 0, z: -60 }
-    ];
-    const kHtml = kingdoms.map(k => { const p = toPct(k.x, k.z); return `<div class="king" style="left:${p.left}%;top:${p.top}%;">${k.name}</div>`; }).join('');
-    const mHtml = marks.map(m => {
-      const p = toPct(m.x, m.z);
-      return `<div class="dot" title="${m.name}" style="left:${p.left}%;top:${p.top}%;"></div>` +
-        `<div class="label" style="left:${p.left}%;top:${(p.top + 3.2).toFixed(1)}%;">${m.name}</div>`;
+    const destinations = (engine.getFastTravelDestinations ? engine.getFastTravelDestinations() : []) || [];
+    const kHtml = kingdoms.map(k => {
+      const p = toPct(k.x, k.z);
+      return `<div class="king" style="left:${p.left}%;top:${p.top}%;">${k.name}</div>`;
+    }).join('');
+    const mHtml = destinations.map(m => {
+      const mx = Number.isFinite(m.mapX) ? m.mapX : m.x;
+      const mz = Number.isFinite(m.mapZ) ? m.mapZ : m.z;
+      const p = toPct(mx, mz);
+      const dist = Math.round(Math.hypot(px - m.x, pz - m.z));
+      const name = t(m.nameKey);
+      const tipText = `${name} | ${t('map_distance_m', { dist })} | ${t('map_fast_travel_action')}`;
+      const posClass = (p.top < 28 ? ' is-below' : '') + (p.left < 22 ? ' tip-start' : p.left > 78 ? ' tip-end' : '');
+      return `<button type="button" class="kbs-map-mark${posClass}" data-ft="${m.id}" ` +
+        `aria-label="${tipText}" title="${tipText}" style="left:${p.left}%;top:${p.top}%;" dir="rtl">` +
+          `<span class="dot"></span>` +
+          `<span class="label">${name}</span>` +
+          `<span class="kbs-map-tip">${name}<br>${t('map_distance_m', { dist })}<br>` +
+            `<span class="kbs-map-tip-action">${t('map_fast_travel_action')}</span></span>` +
+        `</button>`;
     }).join('');
     const qHtml = questTarget ? (() => {
       const p = toPct(questTarget.x, questTarget.z);
       return `<div class="quest" title="${t('map_quest_marker')}" style="left:${p.left}%;top:${p.top}%;"></div>` +
         `<div class="quest-label" style="left:${p.left}%;top:${p.top}%;"><strong>${questTarget.name}</strong></div>`;
     })() : '';
+
+    const listHtml = destinations.map(m => {
+      const dist = Math.round(Math.hypot(px - m.x, pz - m.z));
+      const here = dist < 45;
+      const name = t(m.nameKey);
+      const action = here ? t('map_fast_travel_here') : t('map_fast_travel_action');
+      const label = `${name} | ${t('map_distance_m', { dist })} | ${action}`;
+      return `<button type="button" class="kbs-travel-item${here ? ' is-here' : ''}" ` +
+        `data-ft="${m.id}" title="${label}" aria-label="${label}" dir="rtl">` +
+          `<span class="kbs-travel-name">${name}</span>` +
+          `<span class="kbs-travel-dist">${t('map_distance_m', { dist })}</span>` +
+        `</button>`;
+    }).join('');
+
     modalCard.innerHTML = `
       <div class="kbs-title" style="font-size:28px;">${t('map_title')}</div>
-      <div class="kbs-muted" style="margin-bottom:8px;">${t('map_hint')}</div>
-      <div class="kbs-map" id="kbs-mapbox">
-        <div style="position:absolute;inset:0;background:
-          radial-gradient(circle at 25% 35%, rgba(60,110,70,.25), transparent 30%),
-          radial-gradient(circle at 65% 20%, rgba(120,170,220,.18), transparent 28%),
-          radial-gradient(circle at 75% 65%, rgba(217,178,106,.18), transparent 30%),
-          radial-gradient(circle at 25% 75%, rgba(70,130,180,.18), transparent 28%),
-          radial-gradient(circle at 50% 45%, rgba(160,150,210,.16), transparent 18%);"></div>
-        <div class="north">▲ ${t('map_north')}</div>
-        ${kHtml}
-        ${mHtml}
-        ${qHtml}
-        <div class="arrow" title="${t('map_legend_player')}" style="left:${player.left}%;top:${player.top}%;transform:translate(-50%,-72%) rotate(${yawDeg}deg);"></div>
+      <div class="kbs-muted" style="margin-bottom:8px;">${t('map_fast_travel_hint')}</div>
+      <div class="kbs-map-layout" dir="rtl">
+        <div class="kbs-map" id="kbs-mapbox">
+          <div style="position:absolute;inset:0;background:
+            radial-gradient(circle at 25% 35%, rgba(60,110,70,.25), transparent 30%),
+            radial-gradient(circle at 65% 20%, rgba(120,170,220,.18), transparent 28%),
+            radial-gradient(circle at 75% 65%, rgba(217,178,106,.18), transparent 30%),
+            radial-gradient(circle at 25% 75%, rgba(70,130,180,.18), transparent 28%),
+            radial-gradient(circle at 50% 45%, rgba(160,150,210,.16), transparent 18%);"></div>
+          <div class="north">? ${t('map_north')}</div>
+          ${kHtml}
+          ${mHtml}
+          ${qHtml}
+          <div class="arrow" title="${t('map_legend_player')}" style="left:${player.left}%;top:${player.top}%;transform:translate(-50%,-72%) rotate(${yawDeg}deg);"></div>
+        </div>
+        <div class="kbs-travel-list" aria-label="${t('map_fast_travel_list')}">
+          <div class="kbs-travel-head">${t('map_fast_travel_list')}</div>
+          ${listHtml}
+        </div>
       </div>
-      <div style="margin-top:10px;" class="kbs-muted">${t('map_legend_player')} ▲ · ${t('map_legend_landmark')} ● · ${t('map_quest_marker')} ◆</div>
-      <div style="margin-top:6px;" class="kbs-muted">${t('hud_active_quest')}: ${quests.getJournalData().activeTitle || '—'}</div>
+      <div style="margin-top:10px;" class="kbs-muted">${t('map_legend_player')} ? ? ${t('map_legend_landmark')} ? ? ${t('map_quest_marker')} ?</div>
+      <div style="margin-top:6px;" class="kbs-muted">${t('hud_active_quest')}: ${quests.getJournalData().activeTitle || '?'}</div>
       <div style="margin-top:12px;"><button class="kbs-btn small" id="map-back">${t('settings_back')}</button></div>`;
+
     modalCard.querySelector('#map-back').onclick = () => { audio.playUi(); setMode('pause'); };
+
+    const doTravel = (id) => {
+      if (!id || !engine.fastTravelTo) return;
+      audio.playUi();
+      const ok = engine.fastTravelTo(id);
+      if (ok) {
+        // Close the map and restore gameplay input / pointer lock immediately.
+        resumePlay();
+      }
+    };
+    const ftButtons = modalCard.querySelectorAll('[data-ft]');
+    for (let i = 0; i < ftButtons.length; i++) {
+      const btn = ftButtons[i];
+      btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); doTravel(btn.getAttribute('data-ft')); };
+      btn.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doTravel(btn.getAttribute('data-ft')); }
+      };
+    }
   }
 
   // Title buttons

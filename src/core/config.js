@@ -262,8 +262,8 @@ export const PHYSICS = Object.freeze({
   groundFriction: 12.0,
   airControl: 0.35,
   jumpVelocity: 8.6,
-  stepHeight: 0.55,
-  maxSlopeDegrees: 58,
+  stepHeight: 1.2,
+  maxSlopeDegrees: 68,
   buoyancy: 9.8,
   waterDrag: 3.2,
   skiffMaxSpeed: 14.0

@@ -40,23 +40,69 @@ export const TERRAIN_PADS = Object.freeze([
   Object.freeze({ x: -180, z: 140, radius: 65, y: 205 })     // Grand Archive
 ]);
 
-function rectWeight(x, z, bounds, feather = 190) {
-  const wx = smoothstep(bounds.minX - feather, bounds.minX + feather, x) *
-    (1 - smoothstep(bounds.maxX - feather, bounds.maxX + feather, x));
-  const wz = smoothstep(bounds.minZ - feather, bounds.minZ + feather, z) *
-    (1 - smoothstep(bounds.maxZ - feather, bounds.maxZ + feather, z));
-  return wx * wz;
+// Smooth inter-kingdom road corridors (world-space polylines).
+// Each point is a waypoint the road passes through; corridors are flattened/banked
+// in heightAt() and exposed via roadMaskAt() for shading/foliage.
+export const ROAD_CORRIDORS = Object.freeze([
+  // Ash Village -> Eastern Cave western approach (Elora main road)
+  Object.freeze({ width: 8.5, pts: Object.freeze([[-1220,-340],[-1120,-300],[-980,-240],[-820,-190],[-700,-165],[-645,-150]]) }),
+  // Ash Village -> Clocktower
+  Object.freeze({ width: 7.5, pts: Object.freeze([[-1220,-340],[-1200,-220],[-1140,-80],[-1080,40],[-1040,120]]) }),
+  // Clocktower -> Library of Memories
+  Object.freeze({ width: 7.0, pts: Object.freeze([[-1040,120],[-980,220],[-920,320],[-860,390]]) }),
+  // Ash Village / Elora crossroads -> Arcadia Grand Bridge approach
+  Object.freeze({ width: 9.0, pts: Object.freeze([[-980,-240],[-760,-220],[-520,-180],[-320,-140],[-180,-100],[-60,-70],[0,-60]]) }),
+  // Arcadia -> Varion (north pass road)
+  Object.freeze({ width: 8.0, pts: Object.freeze([[0,-60],[60,-220],[120,-420],[180,-620],[240,-820],[420,-1040],[560,-1180],[640,-1280]]) }),
+  // Arcadia -> Zahir (southeast desert road)
+  Object.freeze({ width: 8.0, pts: Object.freeze([[0,-60],[120,20],[320,120],[560,240],[820,380],[1040,500],[1200,580],[1280,620]]) }),
+  // Arcadia -> Miravel (southwest coastal road)
+  Object.freeze({ width: 8.0, pts: Object.freeze([[0,-60],[-120,60],[-300,220],[-520,420],[-720,640],[-900,860],[-1000,1020],[-1080,1140]]) }),
+  // Varion Citadel spur -> Frost-Ember Outpost
+  Object.freeze({ width: 6.5, pts: Object.freeze([[640,-1280],[520,-1200],[380,-1100],[280,-1020],[240,-980]]) }),
+  // Miravel harbor -> Unsinkable Ship overlook shore road
+  Object.freeze({ width: 6.5, pts: Object.freeze([[-1080,1140],[-1180,1260],[-1280,1400],[-1360,1540],[-1420,1660],[-1450,1750]]) }),
+]);
+
+function _distPointSegSq(x, z, ax, az, bx, bz) {
+  const abx = bx - ax, abz = bz - az;
+  const len2 = abx * abx + abz * abz;
+  let t = 0;
+  if (len2 > 1e-6) t = ((x - ax) * abx + (z - az) * abz) / len2;
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  const dx = x - (ax + abx * t);
+  const dz = z - (az + abz * t);
+  return dx * dx + dz * dz;
 }
 
-function islandMask(x, z, cx, cz, rx, rz) {
-  const dx = (x - cx) / rx;
-  const dz = (z - cz) / rz;
-  const d = Math.sqrt(dx * dx + dz * dz);
-  return 1 - smoothstep(0.45, 1.0, d);
-}
-
-function yieldFrame() {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+// Returns 0..1 road influence at (x,z). Fast; no allocations.
+export function roadMaskAt(x, z) {
+  let best = 0;
+  for (let i = 0; i < ROAD_CORRIDORS.length; i++) {
+    const c = ROAD_CORRIDORS[i];
+    const pts = c.pts;
+    const w = c.width;
+    const outer = w + 7.0;
+    const outerSq = outer * outer;
+    for (let j = 0; j < pts.length - 1; j++) {
+      const a = pts[j], b = pts[j + 1];
+      // Quick reject by segment AABB expanded by outer radius.
+      const minX = (a[0] < b[0] ? a[0] : b[0]) - outer;
+      const maxX = (a[0] > b[0] ? a[0] : b[0]) + outer;
+      if (x < minX || x > maxX) continue;
+      const minZ = (a[1] < b[1] ? a[1] : b[1]) - outer;
+      const maxZ = (a[1] > b[1] ? a[1] : b[1]) + outer;
+      if (z < minZ || z > maxZ) continue;
+      const d2 = _distPointSegSq(x, z, a[0], a[1], b[0], b[1]);
+      if (d2 >= outerSq) continue;
+      const d = Math.sqrt(d2);
+      // Smooth falloff: full road inside width, fades to 0 at outer.
+      const m = 1 - smoothstep(w * 0.55, outer, d);
+      if (m > best) best = m;
+      if (best >= 0.999) return 1;
+    }
+  }
+  return best;
 }
 
 function createBladeGeometry() {
@@ -368,6 +414,25 @@ function createWeatherShader(mode, colorA, colorB) {
   });
 }
 
+function rectWeight(x, z, bounds, feather = 190) {
+  const wx = smoothstep(bounds.minX - feather, bounds.minX + feather, x) *
+    (1 - smoothstep(bounds.maxX - feather, bounds.maxX + feather, x));
+  const wz = smoothstep(bounds.minZ - feather, bounds.minZ + feather, z) *
+    (1 - smoothstep(bounds.maxZ - feather, bounds.maxZ + feather, z));
+  return wx * wz;
+}
+
+function islandMask(x, z, cx, cz, rx, rz) {
+  const dx = (x - cx) / rx;
+  const dz = (z - cz) / rz;
+  const d = Math.sqrt(dx * dx + dz * dz);
+  return 1 - smoothstep(0.45, 1.0, d);
+}
+
+function yieldFrame() {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 export function createTerrainSystem({ scene, renderer, preset, textures, shared, seed = 0x5eed1234 }) {
   const noise = new SimplexNoise(seed);
   const group = new THREE.Group();
@@ -393,40 +458,43 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     return [raw[0] / sum, raw[1] / sum, raw[2] / sum, raw[3] / sum, raw[4] / sum];
   }
 
-  function heightAt(x, z) {
+  // Base terrain height (no road carving). Used by road sampling to avoid recursion.
+  function _baseHeightAt(x, z) {
     const w = biomeWeightsAt(x, z);
-    const f = fbm2D(x * 0.0015, z * 0.0015, 5, 2.0, 0.52, noise);
-    const r = ridged2D(x * 0.0026, z * 0.0026, 4, 2.05, 0.5, noise);
-    const fine = fbm2D(x * 0.013, z * 0.013, 3, 2.0, 0.5, noise) * 3.4;
+    // Broader, calmer low-frequency base for walkable regions; ridges pushed to backdrops.
+    const f = fbm2D(x * 0.0011, z * 0.0011, 4, 2.0, 0.5, noise);
+    const r = ridged2D(x * 0.0018, z * 0.0018, 3, 2.0, 0.48, noise);
+    // Gentle micro detail only (no harsh spikes).
+    const fine = fbm2D(x * 0.008, z * 0.008, 2, 2.0, 0.5, noise) * 1.4;
 
-    // Elora: misty twilight hills, winding river, Eastern cave basin (-60m below).
+    // Elora: misty twilight hills, winding river, Eastern cave basin.
     const riverLine = -260 + Math.sin(x * 0.0022) * 130;
-    const river = Math.exp(-Math.pow((z - riverLine) / 62, 2)) * 28;
-    // Wider, shallower cut keeps the cave pit legible while giving soft outer rims.
-    const cave = islandMask(x, z, -610, -150, 110, 108) * 52;
-    const hElora = 38 + f * 62 + r * 22 - river - cave;
+    const river = Math.exp(-Math.pow((z - riverLine) / 72, 2)) * 18;
+    const cave = islandMask(x, z, -610, -150, 110, 108) * 46;
+    const hElora = 40 + f * 34 + r * 10 - river - cave;
 
-    // Varion: glacial ridges and twin Citadel peaks up to +480m.
-    const twinA = islandMask(x, z, 560, -1320, 260, 220) * 115;
-    const twinB = islandMask(x, z, 760, -1230, 240, 200) * 130;
-    const hVarion = 190 + f * 75 + r * 165 + twinA + twinB;
+    // Varion: glacial ridges pushed toward northern perimeter; calmer south/pass.
+    const twinA = islandMask(x, z, 560, -1450, 320, 260) * 135;
+    const twinB = islandMask(x, z, 860, -1380, 280, 240) * 150;
+    const perimeterNorth = smoothstep(-900, -1500, z) * smoothstep(-200, 900, x);
+    const hVarion = 170 + f * 38 + r * 55 * (0.35 + perimeterNorth * 0.65) + twinA + twinB;
 
-    // Zahir: wind-carved dunes and the -85m sunken canyon.
-    const dunes = Math.sin(x * 0.007 + z * 0.002 + f * 3.2) * 26;
-    const canyon = islandMask(x, z, 1280, 620, 180, 150) * 145;
-    const hZahir = 58 + f * 78 + dunes - canyon;
+    // Zahir: wind-carved dunes (broad) and sunken canyon.
+    const dunes = Math.sin(x * 0.0045 + z * 0.0016 + f * 2.2) * 14;
+    const canyon = islandMask(x, z, 1280, 620, 180, 150) * 130;
+    const hZahir = 58 + f * 36 + dunes - canyon;
 
-    // Miravel: -35m seabed with cliff islands and archipelago.
-    const harbor = islandMask(x, z, -1080, 1140, 340, 300) * 88;
-    const isle1 = islandMask(x, z, -420, 1500, 190, 160) * 96;
-    const isle2 = islandMask(x, z, -90, 1640, 150, 140) * 84;
-    const isle3 = islandMask(x, z, 160, 1320, 170, 150) * 92;
-    const hMiravel = -28 + f * 22 + r * 16 + harbor + isle1 + isle2 + isle3;
+    // Miravel: seabed with cliff islands and archipelago.
+    const harbor = islandMask(x, z, -1080, 1140, 340, 300) * 84;
+    const isle1 = islandMask(x, z, -420, 1500, 190, 160) * 92;
+    const isle2 = islandMask(x, z, -90, 1640, 150, 140) * 80;
+    const isle3 = islandMask(x, z, 160, 1320, 170, 150) * 88;
+    const hMiravel = -28 + f * 14 + r * 8 + harbor + isle1 + isle2 + isle3;
 
-    // Arcadia: +160..420m marble plateau with spire apex & -50m catacombs.
-    const spire = islandMask(x, z, 0, -60, 220, 200) * 145;
-    const catacombs = islandMask(x, z, 180, 180, 110, 100) * 240;
-    const hArcadia = 218 + f * 82 + r * 38 + spire - catacombs;
+    // Arcadia: marble plateau with spire apex & catacombs.
+    const spire = islandMask(x, z, 0, -60, 220, 200) * 135;
+    const catacombs = islandMask(x, z, 180, 180, 110, 100) * 210;
+    const hArcadia = 220 + f * 28 + r * 12 + spire - catacombs;
 
     let h = w[0] * hElora + w[1] * hVarion + w[2] * hZahir + w[3] * hMiravel + w[4] * hArcadia + fine;
 
@@ -434,14 +502,12 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const edge = Math.max(Math.abs(x), Math.abs(z));
     h = lerp(h, -46, smoothstep(1900, 2150, edge));
 
-    // Keep Elora's mossy highlands (including Ash Village) clearly above the
-    // global ocean plane; only the softened cave basin stays as a shallow cut.
+    // Keep Elora's mossy highlands (including Ash Village) clearly above the ocean plane.
     const caveCut = islandMask(x, z, -610, -150, 118, 118) * 0.72;
     const eloraLand = smoothstep(0.25, 0.70, w[0]) * (1 - caveCut);
-    h = lerp(h, Math.max(h, WORLD.seaLevel + 7.0 + fine * 0.5), eloraLand);
+    h = lerp(h, Math.max(h, WORLD.seaLevel + 7.0 + fine * 0.35), eloraLand);
 
-    // Smooth walkable land causeway from the western rim into the Five-Eyed
-    // Cave pad: eliminates the former impassable water moat & sheer cliffs.
+    // Smooth walkable land causeway from the western rim into the Five-Eyed Cave pad.
     if (x > -780 && x < -595 && Math.abs(z + 150) < 64) {
       const along = clamp((x + 740) / 110, 0, 1);
       const rampY = lerp(73.5, 26.0, along);
@@ -463,10 +529,111 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     return clamp(h, -95, 490);
   }
 
-  function normalAt(x, z) {
+  
+  // KBS_KINGDOM_PLATEAUS_DEFS_START
+  // Unified flat architectural plateaus applied AFTER road carving so roads
+  // glide smoothly onto level kingdom plazas instead of slicing trenches.
+  const _kbsArcadiaY = Math.max(_baseHeightAt(0, -60), 180);
+  const _kbsPlateaus = [
+    { x: 640,   z: -1280, flatR: 62, outerR: 126, y: Math.max(_baseHeightAt(640, -1280), 120) },   // Varion Citadel
+    { x: 240,   z: -980,  flatR: 38, outerR: 82,  y: Math.max(_baseHeightAt(240, -980), 95) },     // Varion Frost-Ember
+    { x: 1280,  z: 620,   flatR: 62, outerR: 126, y: Math.max(_baseHeightAt(1280, 620), 42) },     // Zahir Sunken City
+    { x: 1120,  z: 320,   flatR: 40, outerR: 84,  y: Math.max(_baseHeightAt(1120, 320), 38) },     // Zahir Oasis
+    { x: -1080, z: 1140,  flatR: 52, outerR: 102, y: Math.max(_baseHeightAt(-1080, 1140), WORLD.seaLevel + 4.5) }, // Miravel Harbor
+    { x: 0,     z: -60,   flatR: 64, outerR: 128, y: _kbsArcadiaY },                               // Arcadia Main Plaza (Fast Travel)
+    { x: 100,   z: -120,  flatR: 52, outerR: 112, y: _kbsArcadiaY },                               // Arcadia Fifth Gate Spire (same level!)
+    { x: -180,  z: 140,   flatR: 40, outerR: 86,  y: Math.max(_baseHeightAt(-180, 140), 130) }, // Arcadia Grand Archive
+    { x: -1040, z: 120,   flatR: 40, outerR: 84,  y: Math.max(_baseHeightAt(-1040, 120), WORLD.seaLevel + 8) }, // Elora Clocktower
+    { x: -860,  z: 390,   flatR: 42, outerR: 88,  y: Math.max(_baseHeightAt(-860, 390), WORLD.seaLevel + 8) }   // Elora Memory Library
+  ];
+  // KBS_KINGDOM_PLATEAUS_DEFS_END
+
+  function heightAtAnalytic(x, z) {
+    let h = _baseHeightAt(x, z);
+
+    // Carve/flatten road corridors: blend toward a smooth road grade.
+    // Keep roads above sea level on land routes (Miravel harbor road stays coastal).
+    {
+      let bestD2 = Infinity;
+      let bestY = h;
+      let bestW = 8;
+      for (let i = 0; i < ROAD_CORRIDORS.length; i++) {
+        const c = ROAD_CORRIDORS[i];
+        const pts = c.pts;
+        const rw = c.width;
+        const outerR = rw + 10.0;
+        const outerSq = outerR * outerR;
+        for (let j = 0; j < pts.length - 1; j++) {
+          const a = pts[j], b = pts[j + 1];
+          const minX = (a[0] < b[0] ? a[0] : b[0]) - outerR;
+          const maxX = (a[0] > b[0] ? a[0] : b[0]) + outerR;
+          if (x < minX || x > maxX) continue;
+          const minZ = (a[1] < b[1] ? a[1] : b[1]) - outerR;
+          const maxZ = (a[1] > b[1] ? a[1] : b[1]) + outerR;
+          if (z < minZ || z > maxZ) continue;
+          const abx = b[0] - a[0], abz = b[1] - a[1];
+          const len2 = abx * abx + abz * abz;
+          let t = 0;
+          if (len2 > 1e-6) t = ((x - a[0]) * abx + (z - a[1]) * abz) / len2;
+          const tc = t < 0 ? 0 : (t > 1 ? 1 : t);
+          const dx = x - (a[0] + abx * tc);
+          const dz = z - (a[1] + abz * tc);
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            const ya = _baseHeightAt(a[0], a[1]);
+            const yb = _baseHeightAt(b[0], b[1]);
+            bestY = ya + (yb - ya) * tc;
+            bestW = rw;
+          }
+        }
+      }
+      const outer = bestW + 8.0;
+      if (bestD2 < outer * outer) {
+        const d = Math.sqrt(bestD2);
+        const roadCore = 1 - smoothstep(bestW * 0.45, bestW, d);
+        const roadBank = 1 - smoothstep(bestW, outer, d);
+        let targetY = bestY;
+        const shore = smoothstep(-1200, -850, x) * smoothstep(900, 1350, z);
+        const minRoadY = WORLD.seaLevel + (1.2 + shore * -1.8);
+        if (targetY < minRoadY) targetY = minRoadY;
+        h = lerp(h, targetY, roadBank * 0.55);
+        h = lerp(h, targetY, roadCore * 0.95);
+        h += roadCore * 0.12;
+      }
+    }
+
+    
+    // KBS_KINGDOM_PLATEAUS_APPLY_START
+    for (let i = 0; i < _kbsPlateaus.length; i++) {
+      const pl = _kbsPlateaus[i];
+      const dx = x - pl.x;
+      const dz = z - pl.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < pl.outerR * pl.outerR) {
+        const d = Math.sqrt(d2);
+        const w = 1 - smoothstep(pl.flatR, pl.outerR, d);
+        h = lerp(h, pl.y, w);
+      }
+    }
+    // Level marble promenade connecting Arcadia Plaza (0,-60) to Spire (100,-120)
+    if (x > -45 && x < 145 && z > -165 && z < -15) {
+      const abx = 100, abz = -60;
+      let tSeg = ((x - 0) * abx + (z + 60) * abz) / (abx * abx + abz * abz);
+      if (tSeg < 0) tSeg = 0; else if (tSeg > 1) tSeg = 1;
+      const dProm = Math.hypot(x - abx * tSeg, z - (-60 + abz * tSeg));
+      if (dProm < 42) {
+        h = lerp(h, _kbsArcadiaY, 1 - smoothstep(16, 42, dProm));
+      }
+    }
+    // KBS_KINGDOM_PLATEAUS_APPLY_END
+    return clamp(h, -95, 490);
+  }
+
+  function normalAtAnalytic(x, z) {
     const e = 1.5;
-    const hx = heightAt(x + e, z) - heightAt(x - e, z);
-    const hz = heightAt(x, z + e) - heightAt(x, z - e);
+    const hx = heightAtAnalytic(x + e, z) - heightAtAnalytic(x - e, z);
+    const hz = heightAtAnalytic(x, z + e) - heightAtAnalytic(x, z - e);
     const inv = 1 / Math.sqrt(hx * hx + 4 * e * e + hz * hz);
     return new THREE.Vector3(-hx * inv, 2 * e * inv, -hz * inv);
   }
@@ -478,7 +645,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const z = -WORLD.halfSize + (j / (HM_RES - 1)) * WORLD.size;
     for (let i = 0; i < HM_RES; i++) {
       const x = -WORLD.halfSize + (i / (HM_RES - 1)) * WORLD.size;
-      const h = heightAt(x, z);
+      const h = heightAtAnalytic(x, z);
       const o = (j * HM_RES + i) * 4;
       hmData[o] = Math.round(clamp((h - HEIGHT_RANGE_MIN) / HEIGHT_RANGE, 0, 1) * 255);
       hmData[o + 1] = Math.round(clamp((h + 40) / 200, 0, 1) * 255);
@@ -526,6 +693,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     const pos = geo.attributes.position;
     const norm = geo.attributes.normal;
     const biomes = new Float32Array(pos.count * 4);
+    const roads = new Float32Array(pos.count);
     const half = size * 0.5;
     for (let i = 0; i < pos.count; i++) {
       // rotateX(-PI/2) maps local +y to world -z, leaving X/Z as local offsets.
@@ -539,16 +707,18 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       if (Math.abs(Math.abs(lz) - half) < 1e-3) lz = lz < 0 ? -half : half;
       const wx = Math.round((centerX + lx) * 1024) / 1024;
       const wz = Math.round((centerZ + lz) * 1024) / 1024;
-      pos.setXYZ(i, wx, heightAt(wx, wz) + yOffset, wz);
-      const n = normalAt(wx, wz);
+      pos.setXYZ(i, wx, heightAtAnalytic(wx, wz) + yOffset, wz);
+      const n = normalAtAnalytic(wx, wz);
       norm.setXYZ(i, n.x, n.y, n.z);
       const b = biomeWeightsAt(wx, wz);
       biomes[i * 4] = b[0];
       biomes[i * 4 + 1] = b[1];
       biomes[i * 4 + 2] = b[2];
       biomes[i * 4 + 3] = b[3];
+      roads[i] = roadMaskAt(wx, wz);
     }
     geo.setAttribute('aBiome', new THREE.BufferAttribute(biomes, 4));
+    geo.setAttribute('aRoad', new THREE.BufferAttribute(roads, 1));
 
     // Descending perimeter skirts hide T-junction cracks between adjacent
     // chunks built at different LOD resolutions.
@@ -614,6 +784,9 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       geo.setAttribute('position', new THREE.BufferAttribute(newPos, 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(newNorm, 3));
       geo.setAttribute('aBiome', new THREE.BufferAttribute(newBiome, 4));
+      const _roadFull = new Float32Array(newBiome.length / 4);
+      _roadFull.set(roads);
+      geo.setAttribute('aRoad', new THREE.BufferAttribute(_roadFull, 1));
       geo.setIndex(new THREE.BufferAttribute(newIdx, 1));
     }
     geo.computeBoundingSphere();
@@ -623,6 +796,77 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   function buildChunkGeometry(cx, cz, segments) {
     const center = chunkCenter(cx, cz);
     return buildTerrainGrid(center.x, center.z, WORLD.chunkSize, segments, 0, true);
+  }
+
+  // Exact rendered-surface height: barycentric interpolation on the actual chunk
+  // grid triangles (matches PlaneGeometry split/LOD). Zero allocations.
+  function heightAtExact(x, z) {
+    const cx = Math.floor((x + WORLD.halfSize) / WORLD.chunkSize);
+    const cz = Math.floor((z + WORLD.halfSize) / WORLD.chunkSize);
+    if (cx < 0 || cx >= WORLD.chunksPerAxis || cz < 0 || cz >= WORLD.chunksPerAxis) return heightAtAnalytic(x, z);
+    const chunk = chunks.get(cx + ',' + cz);
+    if (!chunk || !chunk.mesh || chunk.lod < 0) return heightAtAnalytic(x, z);
+    const segments = LOD_SEGMENTS[chunk.lod] || 16;
+    const center = chunkCenter(cx, cz);
+    const half = WORLD.chunkSize * 0.5;
+    const localX = x - (center.x - half);
+    const localZ = z - (center.z - half);
+    const gs = WORLD.chunkSize / segments;
+    let ix = Math.floor(localX / gs);
+    let iz = Math.floor(localZ / gs);
+    if (ix < 0) ix = 0; if (ix > segments - 1) ix = segments - 1;
+    if (iz < 0) iz = 0; if (iz > segments - 1) iz = segments - 1;
+    const x0 = center.x - half + ix * gs;
+    const x1 = x0 + gs;
+    const z0 = center.z - half + iz * gs;
+    const z1 = z0 + gs;
+    // Heights at the four grid corners (same quantized coords used during build).
+    const q = (v) => Math.round(v * 1024) / 1024;
+    const h00 = heightAtAnalytic(q(x0), q(z0));
+    const h10 = heightAtAnalytic(q(x1), q(z0));
+    const h01 = heightAtAnalytic(q(x0), q(z1));
+    const h11 = heightAtAnalytic(q(x1), q(z1));
+    const tx = gs > 1e-6 ? (x - x0) / gs : 0;
+    const tz = gs > 1e-6 ? (z - z0) / gs : 0;
+    const u = tx < 0 ? 0 : (tx > 1 ? 1 : tx);
+    const v = tz < 0 ? 0 : (tz > 1 ? 1 : tz);
+    // PlaneGeometry (after rotateX(-PI/2)) triangles per quad: (a,b,d) and (b,c,d)
+    // where a=(x0,z0), b=(x1,z0), c=(x1,z1), d=(x0,z1) in world XZ.
+    // Diagonal splits a-d-c? Actually PlaneGeometry indices are: a, b, d, b, c, d.
+    // For point in triangle a,b,d: barycentric with diagonal a-d => v <= 1-u? Let's solve.
+    // Triangle A(x0,z0,h00), B(x1,z0,h10), D(x0,z1,h01): covers u+v <= 1.
+    if (u + v <= 1) {
+      // wA = 1-u-v, wB=u, wD=v
+      return h00 + (h10 - h00) * u + (h01 - h00) * v;
+    }
+    // Triangle B(x1,z0,h10), C(x1,z1,h11), D(x0,z1,h01): complement.
+    // weights: wC = u+v-1, wB = 1-v, wD = 1-u
+    return h11 + (h10 - h11) * (1 - v) + (h01 - h11) * (1 - u);
+  }
+
+  // Normal from exact triangle surface (for camera/placement). Zero allocations via out object.
+  const _nOut = { x: 0, y: 1, z: 0 };
+  function normalAtExact(x, z) {
+    const e = 0.75;
+    const hL = heightAtExact(x - e, z);
+    const hR = heightAtExact(x + e, z);
+    const hD = heightAtExact(x, z - e);
+    const hU = heightAtExact(x, z + e);
+    const nx = hL - hR;
+    const nz = hD - hU;
+    const ny = 2 * e;
+    const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+    _nOut.x = nx * inv; _nOut.y = ny * inv; _nOut.z = nz * inv;
+    return _nOut;
+  }
+
+  // Public heightAt: exact rendered-triangle surface when chunk exists, analytic fallback.
+  function heightAt(x, z) {
+    return heightAtExact(x, z);
+  }
+  // Public normalAt: analytic (stable) for general use.
+  function normalAt(x, z) {
+    return normalAtAnalytic(x, z);
   }
 
   // Distant horizon mesh spanning the whole 4km world. Its interior is discarded
@@ -969,6 +1213,13 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
         if (Math.hypot(x - pad.x, z - pad.z) < pad.radius * 0.45) { onPadCore = true; break; }
       }
       if (onPadCore) continue;
+    const roadT = roadMaskAt(x, z);
+    if (roadT > 0.12) continue;
+    const nT = normalAtAnalytic(x, z);
+    if (nT.y < 0.84) continue;
+    const grove = fbm2D(x * 0.004 + 30, z * 0.004 - 10, 2, 2.0, 0.5, noise);
+    const groveChance = 0.45 + grove * 0.65 + (roadT > 0.02 ? 0.15 : 0.0);
+    if (rng.next() > groveChance) continue;
       const s = rng.range(0.75, 1.6);
       scratchPos.set(x, h - 0.2, z);
       scratchEuler.set(0, rng.range(0, Math.PI * 2), rng.range(-0.05, 0.05));
@@ -1027,6 +1278,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       const chunk = foliageQueue.shift();
       queuedFoliage.delete(chunk);
       if (!chunk || chunk.mesh === null) continue;
+      if (chunk.grass || chunk.trunks || chunk.canopies || chunk.customTrees) continue;
       const vis = chunk.mesh.visible;
       makeChunkFoliage(chunk);
       if (!vis) {
@@ -1250,6 +1502,42 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     }
   }
 
+  // Synchronously build the destination chunk and its 8 neighbors at a usable LOD.
+  // Used by fast travel so the player never lands on an unbuilt or stale chunk.
+  function prewarmAt(x, z) {
+    const cx = clamp(Math.floor((x + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
+    const cz = clamp(Math.floor((z + WORLD.halfSize) / WORLD.chunkSize), 0, 15);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const ix = cx + dx;
+        const iz = cz + dz;
+        if (ix < 0 || ix >= WORLD.chunksPerAxis || iz < 0 || iz >= WORLD.chunksPerAxis) continue;
+        const key = `${ix},${iz}`;
+        let chunk = chunks.get(key);
+        const lod = Math.min(1, currentMaxLod);
+        if (!chunk) {
+          chunk = { cx: ix, cz: iz, lod: -1, mesh: null, grass: null, trunks: null, canopies: null };
+          chunks.set(key, chunk);
+          rebuildChunk(chunk, lod);
+          queueFoliage(chunk);
+        } else if (chunk.lod < 0) {
+          rebuildChunk(chunk, lod);
+          queueFoliage(chunk);
+        } else if (!chunk.mesh || !chunk.mesh.visible) {
+          chunk.mesh.visible = true;
+          chunkReady[iz * WORLD.chunksPerAxis + ix] = 1;
+        }
+        if (chunk.mesh) chunk.mesh.visible = true;
+        if (chunk.grass) chunk.grass.visible = true;
+        if (chunk.trunks) chunk.trunks.visible = true;
+        if (chunk.canopies) chunk.canopies.visible = true;
+        if (chunk.customTrees) for (let i = 0; i < chunk.customTrees.length; i++) chunk.customTrees[i].visible = true;
+      }
+    }
+    // Flush one foliage pass for the destination chunk so nearby trees appear promptly.
+    flushFoliageQueue(2);
+  }
+
   function getStats() {
     let activeChunks = 0, blades = 0;
     for (const c of chunks.values()) {
@@ -1310,6 +1598,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     ocean: { mesh: oceanMesh, renderReflection, setReflectionResolution },
     initialize,
     update,
+    prewarmAt,
     applyPreset,
     getStats,
     dispose
