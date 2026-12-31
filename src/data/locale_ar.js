@@ -143,6 +143,7 @@ export const LOCALE_AR = {
   poi_guardian_citadel: "قلعة الحراس",
   poi_sunken_city: "المدينة تحت الرمال",
   poi_unsinkable_ship: "السفينة التي لا تغرق (أثر الفجر)",
+  poi_blue_flame_harbor: "ميناء اللهب الأزرق",
   poi_heart_spire: "برج قلب النور",
 
   // --- Rayan's Gadgets & Skills ---
@@ -233,8 +234,8 @@ export const LOCALE_AR = {
   q_mq02_obj2: "أعد محاذاة الحلقات الحجرية لفتح الممر الداخلي.",
   q_mq03_title: "المهمة الرئيسية 03 – المدينة المدفونة",
   q_mq03_obj1: "اعبر الساحة السفلية للمدينة الغامضة وتصدّ لأطياف الظل.",
-  q_mq04_title: "المهمة الرئيسية 04 – صدى الصوت المجهول",
-  q_mq04_obj1: "تتبع الخيط الأزرق نحو القاعة المركزية.",
+  q_mq04_title: "المهمة الرئيسية 04 – البوابة ذات العيون الخمس",
+  q_mq04_obj1: "تتبع العلامة نحو البوابة ذات العيون الخمس وأعد تفعيلها.",
   q_mq05_title: "المهمة الرئيسية 05 – حارس الصمت",
   q_mq05_obj1: "واجه حارس الصمت واكتشف الحقيقة الصادمة.",
   q_mq06_title: "المهمة الرئيسية 06 – حقيقة العجوز",
@@ -453,6 +454,8 @@ export const LOCALE_AR = {
   target_guardian_citadel: "قلعة الحراس",
   target_sunken_city: "المدينة تحت الرمال",
   target_unsinkable_ship: "السفينة التي لا تغرق",
+  ship_board_prompt: "الصعود إلى سطح السفينة",
+  ship_disembark_prompt: "النزول من السفينة",
   target_heart_spire: "برج قلب النور"
 };
 

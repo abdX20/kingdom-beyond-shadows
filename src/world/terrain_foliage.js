@@ -60,8 +60,7 @@ export const ROAD_CORRIDORS = Object.freeze([
   Object.freeze({ width: 8.0, pts: Object.freeze([[0,-60],[-120,60],[-300,220],[-520,420],[-720,640],[-900,860],[-1000,1020],[-1080,1140]]) }),
   // Varion Citadel spur -> Frost-Ember Outpost
   Object.freeze({ width: 6.5, pts: Object.freeze([[640,-1280],[520,-1200],[380,-1100],[280,-1020],[240,-980]]) }),
-  // Miravel harbor -> Unsinkable Ship overlook shore road
-  Object.freeze({ width: 6.5, pts: Object.freeze([[-1080,1140],[-1180,1260],[-1280,1400],[-1360,1540],[-1420,1660],[-1450,1750]]) }),
+  // KBS_SEA_BRIDGE_V1: Ocean ridge removed; replaced with timber sea pier in architecture_puzzles.js
 ]);
 
 function _distPointSegSq(x, z, ax, az, bx, bz) {

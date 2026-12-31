@@ -435,7 +435,14 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     { x: -700, z: -180 }, { x: -560, z: -130 }, { x: -940, z: -110 },
     { x: -1160, z: 100 }, { x: -180, z: -1240 }, { x: 610, z: -1250 },
     // Two eastern Ash Village scouts, clear of cottages and fixed NPC spots.
-    { x: -1105, z: -315 }, { x: -1055, z: -285 }
+    { x: -1105, z: -315 }, { x: -1055, z: -285 },
+    // KBS_ROAD_PATROLS_V1: 6 light inter-kingdom road patrols (clear of village, campfires, NPCs & oren_chamber)
+    { x: -520, z: -180 },  // Elora -> Arcadia bridge road
+    { x: -1140, z: -80 },  // Ash Village -> Clocktower road
+    { x: 120, z: -420 },   // Arcadia -> Varion lower pass
+    { x: 420, z: -1040 },  // Arcadia -> Varion upper pass
+    { x: 560, z: 240 },    // Arcadia -> Zahir desert road
+    { x: -520, z: 420 }    // Arcadia -> Miravel coastal road
   ];
   for (let i = 0; i < stalkerSpawns.length; i++) {
     const s = stalkerSpawns[i];
@@ -444,10 +451,11 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
       pos: new THREE.Vector3(s.x, terrain.heightAt(s.x, s.z), s.z), patrolRadius: 9
     }));
   }
-  const gx = -610, gz = -168;
+  // Guardian of Silence relocated to Varion Citadel courtyard (q_silence / oren_chamber area).
+  const gx = 639, gz = -1282; // Open Varion Citadel central plaza (clear of Grand Hall & Oren shrine)
   enemies.push(createEnemy({
     type: 'guardian', textures, terrain, scene,
-    pos: new THREE.Vector3(gx, terrain.heightAt(gx, gz), gz), patrolRadius: 6
+    pos: new THREE.Vector3(gx, terrain.heightAt(gx, gz), gz), patrolRadius: 5
   }));
 
 
@@ -455,6 +463,29 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
   // Living kingdom citizens, patrolling guards, merchants, sailors & scholars
   // Distance-culled (>120m paused, >185m hidden) with zero per-frame allocations.
   const _kbsCrowdOwnedMats = [];
+  const _kbsCrowdOwnedGeos = [];
+  const _kbsCrowdMatCache = new Map();
+  const _kbsGuardGeos = {
+    helmDome: new THREE.SphereGeometry(0.205, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    helmRim: new THREE.CylinderGeometry(0.215, 0.225, 0.05, 10),
+    crest: new THREE.BoxGeometry(0.055, 0.19, 0.28),
+    pauldron: new THREE.BoxGeometry(0.18, 0.13, 0.24),
+    spearShaft: new THREE.CylinderGeometry(0.022, 0.024, 2.35, 6),
+    spearTip: new THREE.ConeGeometry(0.068, 0.34, 4),
+    pennant: new THREE.BoxGeometry(0.025, 0.34, 0.20),
+    shield: new THREE.BoxGeometry(0.07, 0.56, 0.40),
+    shieldBoss: new THREE.SphereGeometry(0.07, 8, 6)
+  };
+  for (const g of Object.values(_kbsGuardGeos)) _kbsCrowdOwnedGeos.push(g);
+  function _getCachedCrowdMat(key, factory) {
+    let m = _kbsCrowdMatCache.get(key);
+    if (!m) {
+      m = factory();
+      _kbsCrowdMatCache.set(key, m);
+      _kbsCrowdOwnedMats.push(m);
+    }
+    return m;
+  }
   const _kbsCrowdTarget = new THREE.Vector3();
 
   const _kbsKingdomPalettes = {
@@ -523,34 +554,115 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     ]
   };
 
+  // KBS_GUARD_SILHOUETTE_V1: Shared per-kingdom materials + distinct guard armor/crest/spear/shield
   function tintCrowdRig(rig, kingdom, isGuard, seedIdx) {
     const pal = _kbsKingdomPalettes[kingdom] || _kbsKingdomPalettes.elora;
-    const scaleVar = 0.94 + ((seedIdx * 37) % 13) * 0.01;
+    const scaleVar = (isGuard ? 1.04 : 0.94) + ((seedIdx * 37) % (isGuard ? 7 : 13)) * 0.01;
     rig.root.scale.multiplyScalar(scaleVar);
     let partIdx = 0;
     rig.root.traverse((obj) => {
       if (!obj.isMesh || !obj.material) return;
       const nm = String(obj.name || '').toLowerCase();
+      // Remove Nader's signature hood, Five-Eyed Pendant, and Twilight Blade from kingdom guards
+      if (isGuard && /hood|pendant|fiveeyed|blade|sword|sheath|scabbard/.test(nm)) {
+        obj.visible = false;
+        return;
+      }
       if (/head|face|eye|hair|beard|skin|hand|blade|sword|metal/.test(nm)) return;
       const orig = obj.material;
       if (!orig.color) return;
-      // Skip light skin-like peach tones even if mesh is unnamed
       const hsl = { h: 0, s: 0, l: 0 };
       orig.color.getHSL(hsl);
       if (hsl.h > 0.04 && hsl.h < 0.13 && hsl.l > 0.55 && hsl.s < 0.65) return;
 
-      const mat = orig.clone();
-      _kbsCrowdOwnedMats.push(mat);
-      const pick = isGuard
-        ? (partIdx % 3 === 0 ? pal.armor : (partIdx % 3 === 1 ? pal.primary : pal.accent))
-        : (partIdx % 2 === 0 ? pal.primary : pal.secondary);
-      const targetCol = new THREE.Color(pick);
-      // Slight per-person shade variation so no two citizens look identical
-      targetCol.offsetHSL(((seedIdx % 5) - 2) * 0.012, 0, ((seedIdx % 3) - 1) * 0.04);
-      mat.color.lerp(targetCol, isGuard ? 0.78 : 0.72);
-      obj.material = mat;
+      const slot = isGuard ? (partIdx % 3) : (partIdx % 2);
+      const cacheKey = `${kingdom}_${isGuard ? 'g' : 'c'}_${slot}_${orig.map ? 'm' : 'n'}`;
+      obj.material = _getCachedCrowdMat(cacheKey, () => {
+        const mat = orig.clone();
+        const pick = isGuard
+          ? (slot === 0 ? pal.armor : (slot === 1 ? pal.primary : pal.secondary))
+          : (slot === 0 ? pal.primary : pal.secondary);
+        mat.color.lerp(new THREE.Color(pick), isGuard ? 0.85 : 0.72);
+        if (isGuard && slot === 0 && 'metalness' in mat) {
+          mat.metalness = Math.max(mat.metalness || 0, 0.58);
+          mat.roughness = Math.min(mat.roughness || 0.6, 0.36);
+        }
+        return mat;
+      });
       partIdx++;
     });
+
+    if (isGuard && !rig.externalModel) {
+      const armorMat = _getCachedCrowdMat(`${kingdom}_g_metal`, () => new THREE.MeshStandardMaterial({
+        color: pal.armor, metalness: 0.72, roughness: 0.30
+      }));
+      const accentMat = _getCachedCrowdMat(`${kingdom}_g_accent`, () => new THREE.MeshStandardMaterial({
+        color: pal.accent, metalness: 0.25, roughness: 0.42
+      }));
+      const primaryMat = _getCachedCrowdMat(`${kingdom}_g_primary`, () => new THREE.MeshStandardMaterial({
+        color: pal.primary, metalness: 0.15, roughness: 0.58
+      }));
+      const woodMat = _getCachedCrowdMat('shared_spear_wood', () => new THREE.MeshStandardMaterial({
+        color: 0x4b3626, metalness: 0.05, roughness: 0.82
+      }));
+      const steelMat = _getCachedCrowdMat('shared_spear_steel', () => new THREE.MeshStandardMaterial({
+        color: 0xc8d2de, metalness: 0.88, roughness: 0.22
+      }));
+
+      const head = rig.root.getObjectByName('head');
+      if (head) {
+        const helm = new THREE.Mesh(_kbsGuardGeos.helmDome, armorMat);
+        helm.name = 'guardHelm';
+        helm.position.set(0, 0.21, 0);
+        head.add(helm);
+        const rim = new THREE.Mesh(_kbsGuardGeos.helmRim, accentMat);
+        rim.name = 'guardHelmRim';
+        rim.position.set(0, 0.215, 0);
+        head.add(rim);
+        const crest = new THREE.Mesh(_kbsGuardGeos.crest, accentMat);
+        crest.name = 'guardCrest';
+        crest.position.set(0, 0.40, -0.02);
+        head.add(crest);
+      }
+
+      const chest = rig.root.getObjectByName('chest');
+      if (chest) {
+        for (const s of [-1, 1]) {
+          const pd = new THREE.Mesh(_kbsGuardGeos.pauldron, armorMat);
+          pd.name = s < 0 ? 'guardPauldronL' : 'guardPauldronR';
+          pd.position.set(s * 0.28, 0.23, 0);
+          pd.rotation.z = s * -0.22;
+          chest.add(pd);
+        }
+        // Upright halberd/spear on guard's right side
+        const spearGrp = new THREE.Group();
+        spearGrp.name = 'guardSpear';
+        spearGrp.position.set(0.36, 0.10, 0.14);
+        spearGrp.rotation.x = 0.06;
+        const shaft = new THREE.Mesh(_kbsGuardGeos.spearShaft, woodMat);
+        shaft.position.y = 0.20;
+        spearGrp.add(shaft);
+        const tip = new THREE.Mesh(_kbsGuardGeos.spearTip, steelMat);
+        tip.position.y = 1.50;
+        spearGrp.add(tip);
+        const pennant = new THREE.Mesh(_kbsGuardGeos.pennant, primaryMat);
+        pennant.position.set(0, 1.15, -0.10);
+        spearGrp.add(pennant);
+        chest.add(spearGrp);
+
+        // Realm kite shield on guard's left side
+        const shGrp = new THREE.Group();
+        shGrp.name = 'guardShield';
+        shGrp.position.set(-0.34, -0.02, 0.10);
+        shGrp.rotation.y = 0.25;
+        const shBody = new THREE.Mesh(_kbsGuardGeos.shield, primaryMat);
+        shGrp.add(shBody);
+        const shBoss = new THREE.Mesh(_kbsGuardGeos.shieldBoss, accentMat);
+        shBoss.position.set(-0.04, 0, 0);
+        shGrp.add(shBoss);
+        chest.add(shGrp);
+      }
+    }
   }
 
   function createCrowdNpc({ id, nameKey, rigType, kingdom, isGuard, waypoints, homeX, homeZ, wanderR, speed, seedIdx }) {
@@ -681,15 +793,16 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     const S = 'lian';
     const E = 'abu_salim';
 
-    // 1. VARION — Citadel of Guardians (640, -1280) + Frost-Ember Outpost (240, -980)
+    // 1. VARION - Citadel of Guardians (640, -1280) + Frost-Ember Outpost (240, -980)
+    // Patrols/wanderers kept clear of Oren/Silence chamber interact at (622, -1284.8).
     addPatrol('varion', 'npc_varion_guard', G, true, [[634,-1250],[646,-1250],[646,-1272],[634,-1272]], 2.1);
-    addPatrol('varion', 'npc_varion_guard', G, true, [[631,-1264],[631,-1288],[638,-1288],[638,-1264]], 2.0);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[632,-1264],[632,-1276],[640,-1276],[640,-1264]], 2.0);
     addPatrol('varion', 'npc_varion_guard', G, true, [[656,-1268],[656,-1294],[646,-1294],[646,-1268]], 2.0);
-    addPatrol('varion', 'npc_varion_guard', G, true, [[637,-1296],[643,-1296],[643,-1304],[637,-1304]], 1.8);
-    addWanderer('varion', 'npc_varion_citizen', C, false, 636, -1278, 6, 1.5);
-    addWanderer('varion', 'npc_varion_citizen', S, false, 648, -1278, 8, 1.6);
-    addWanderer('varion', 'npc_varion_citizen', E, false, 640, -1266, 7, 1.4);
-    addWanderer('varion', 'npc_varion_citizen', C, false, 640, -1298, 5, 1.4);
+    addPatrol('varion', 'npc_varion_guard', G, true, [[634,-1298],[644,-1298],[644,-1306],[634,-1306]], 1.8);
+    addWanderer('varion', 'npc_varion_citizen', C, false, 640, -1274, 5, 1.5);
+    addWanderer('varion', 'npc_varion_citizen', S, false, 648, -1268, 6, 1.6);
+    addWanderer('varion', 'npc_varion_citizen', E, false, 646, -1262, 5, 1.4);
+    addWanderer('varion', 'npc_varion_citizen', C, false, 644, -1304, 4, 1.4);
     addPatrol('varion', 'npc_varion_guard', G, true, [[234,-968],[246,-968],[246,-984],[234,-984]], 2.0);
     addWanderer('varion', 'npc_varion_citizen', C, false, 236, -980, 7, 1.5);
     addWanderer('varion', 'npc_varion_citizen', S, false, 246, -976, 7, 1.5);
@@ -878,12 +991,19 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
 
   function getStats() {
     let alive = 0;
-    for (let i = 0; i < enemies.length; i++) if (enemies[i].alive) alive++;
+    let bossActive = false;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (e.alive) {
+        alive++;
+        if (e.isBoss) bossActive = true;
+      }
+    }
     return {
       companions: companions.length,
       npcs: npcs.length,
       enemies: alive,
-      bossActive: enemies[enemies.length - 1].alive
+      bossActive
     };
   }
 
@@ -893,6 +1013,9 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
       _kbsCrowdOwnedMats[i].dispose();
     }
     _kbsCrowdOwnedMats.length = 0;
+    for (let i = 0; i < _kbsCrowdOwnedGeos.length; i++) _kbsCrowdOwnedGeos[i].dispose();
+    _kbsCrowdOwnedGeos.length = 0;
+    _kbsCrowdMatCache.clear();
     // KBS_CROWD_DISPOSE_V1_END
     for (let i = 0; i < companions.length; i++) disposeRig(companions[i].rig);
     for (let i = 0; i < npcs.length; i++) disposeRig(npcs[i].rig);

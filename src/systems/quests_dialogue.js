@@ -542,6 +542,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     handleAction,
     isActive,
     openDialogue,
+    tryAdvance,
     getSaveData,
     applySaveData,
     reset,

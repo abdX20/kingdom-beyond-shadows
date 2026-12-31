@@ -998,7 +998,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       box(px + sx * 7.5, pg + 13.65, pz + 2.08, 1.5, 0.45, 0.22, arch.stone, { collide: false });
     }
     box(px, pg + 17.48, pz, 19.6, 0.56, 5.1, arch.stone, { collide: false });
-    signPlane(px, pg + 10.2, pz + 2.3, 9.0, 3.4, materials.fiveEyedRunes);
+    // KBS_FIVE_EYED_CAVE_V1: Replaced washed-out lintel strip with crisp plaques & carved cave below.
     const eyes = [];
     for (let i = 0; i < 5; i++) {
       const a = -0.7 + i * 0.35;
@@ -1026,6 +1026,169 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       for (let i = 0; i < 3; i++) rings[i].rotation.z = puzzleState.rings[i] * (Math.PI / 2);
     };
     applyRings();
+
+    // KBS_FIVE_EYED_CAVE_V1: Rock cavern enclosure, dark portal backdrop, carved eyes & legible plaques
+    {
+      const makeCragGeo = (radius, detail, seed, sx = 1, sy = 1, sz = 1) => {
+        const geo = new THREE.DodecahedronGeometry(radius, detail);
+        const pos = geo.attributes.position;
+        for (let v = 0; v < pos.count; v++) {
+          const vx = pos.getX(v), vy = pos.getY(v), vz = pos.getZ(v);
+          const key = `${Math.round(vx * 50)}_${Math.round(vy * 50)}_${Math.round(vz * 50)}_${seed}`;
+          let h = 2166136261;
+          for (let k = 0; k < key.length; k++) h = Math.imul(h ^ key.charCodeAt(k), 16777619);
+          const n = 0.78 + (((h >>> 0) % 1000) / 1000) * 0.42;
+          pos.setXYZ(v, vx * n * sx, vy * n * sy, vz * n * sz);
+        }
+        geo.computeVertexNormals();
+        return geo;
+      };
+      const rockOuterMat = new THREE.MeshStandardMaterial({ color: 0x353d4b, roughness: 0.96, metalness: 0.04, flatShading: true });
+      const rockDarkMat = new THREE.MeshStandardMaterial({ color: 0x1b212b, roughness: 0.98, metalness: 0.03, flatShading: true });
+      const stoneTrimMat = new THREE.MeshStandardMaterial({ color: 0x262e3a, roughness: 0.88, metalness: 0.14 });
+      const eyeIrisMat = new THREE.MeshStandardMaterial({ color: 0x12485c, emissive: 0x29b8e0, emissiveIntensity: 1.05, roughness: 0.25, metalness: 0.1 });
+      const addRock = (rx, ry, rz, radius, seed, sx, sy, sz, mat, rotY = 0, rotZ = 0) => {
+        const m = new THREE.Mesh(makeCragGeo(radius, 1, seed, sx, sy, sz), mat);
+        m.position.set(rx, ry, rz);
+        m.rotation.set(0, rotY, rotZ);
+        m.castShadow = true; m.receiveShadow = true;
+        group.add(m);
+        return m;
+      };
+
+      const socketGeo = new THREE.TorusGeometry(0.46, 0.14, 6, 14);
+      for (let i = 0; i < eyes.length; i++) {
+        const eye = eyes[i];
+        const tn = eyes.length > 1 ? (i / (eyes.length - 1)) * 2 - 1 : 0;
+        const ex = px + tn * 4.15;
+        const ey = pg + 13.75 + (1 - tn * tn) * 0.42;
+        const ez = pz + 2.38;
+        eye.position.set(ex, ey, ez);
+        eye.scale.set(0.62, 0.36, 0.30);
+        eye.material = puzzleState.solved ? glowGold : eyeIrisMat;
+        const socket = new THREE.Mesh(socketGeo, rockDarkMat);
+        socket.position.set(ex, ey, ez - 0.14);
+        socket.scale.set(1.25, 0.72, 0.65);
+        group.add(socket);
+      }
+
+      box(px, pg + 11.5, pz - 7.8, 38, 28, 8.5, rockDarkMat, { collide: true, kind: 'cave_wall' });
+      for (let i = 0; i < 9; i++) {
+        const ox = px - 18 + i * 4.5;
+        addRock(ox, pg + 6 + (i % 3) * 3.8, pz - 4.2 - (i % 2) * 1.4, 5.4, 10 + i, 1.35, 1.45, 0.9, rockDarkMat, i * 0.5);
+        addRock(ox, pg + 18 + (i % 2) * 3.2, pz - 6.8, 6.2, 30 + i, 1.5, 1.15, 1.25, rockOuterMat, i * 0.7);
+      }
+
+      const recess = new THREE.Mesh(new THREE.PlaneGeometry(12.2, 13.6), new THREE.MeshBasicMaterial({ color: 0x050912, side: THREE.DoubleSide }));
+      recess.position.set(px, pg + 6.8, pz + 0.15);
+      group.add(recess);
+      const mistMat = new THREE.MeshBasicMaterial({ color: 0x10384c, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide });
+      const mistDisc = new THREE.Mesh(new THREE.CircleGeometry(5.85, 32), mistMat);
+      mistDisc.position.set(px, pg + 6.8, pz + 0.45);
+      group.add(mistDisc);
+      const mistInner = new THREE.Mesh(new THREE.CircleGeometry(3.25, 28), new THREE.MeshBasicMaterial({ color: 0x185872, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide }));
+      mistInner.position.set(px, pg + 6.8, pz + 0.62);
+      group.add(mistInner);
+
+      for (const side of [-1, 1]) {
+        const wx = px + side * 14.5;
+        registerCollider(px + side * 11.4 - (side > 0 ? 0 : 7.0), pg - 2, pz - 8, px + side * 11.4 + (side > 0 ? 7.0 : 0), pg + 24, pz + 11, { kind: 'cave_wall' });
+        addRock(wx, pg + 4.5, pz + 1.5, 5.8, side < 0 ? 51 : 61, 1.05, 1.35, 1.35, rockOuterMat, side * 0.4);
+        addRock(wx + side * 1.4, pg + 12.2, pz + 0.8, 5.6, side < 0 ? 52 : 62, 1.15, 1.25, 1.2, rockDarkMat, side * 0.9);
+        addRock(wx + side * 0.4, pg + 4.0, pz + 8.8, 4.9, side < 0 ? 53 : 63, 1.0, 1.25, 1.25, rockOuterMat, side * 1.2);
+        addRock(wx + side * 2.2, pg + 10.5, pz + 6.6, 4.6, side < 0 ? 54 : 64, 1.1, 1.1, 1.1, rockDarkMat, side * 0.3);
+        addRock(px + side * 11.2, pg + 1.1, pz + 12.2, 2.3, side < 0 ? 55 : 65, 1.3, 0.72, 1.15, rockOuterMat, side * 0.6);
+        addRock(px + side * 13.8, pg + 1.6, pz + 14.8, 2.8, side < 0 ? 56 : 66, 1.25, 0.82, 1.1, rockOuterMat, side * 1.4);
+      }
+
+      for (let i = 0; i < 7; i++) {
+        const ax = px - 13.5 + i * 4.5;
+        const archLift = (1 - Math.pow((i - 3) / 3.4, 2)) * 2.6;
+        addRock(ax, pg + 20.6 + archLift, pz + 1.2, 4.6, 70 + i, 1.25, 0.85, 1.45, rockOuterMat, i * 0.45);
+        addRock(ax, pg + 19.6 + archLift * 0.7, pz + 4.0, 3.6, 80 + i, 1.15, 0.72, 1.15, rockDarkMat, i * 0.8);
+        if (i > 0 && i < 6) {
+          const stH = 1.6 + (i % 2) * 0.9;
+          const stal = new THREE.Mesh(new THREE.ConeGeometry(0.42 + (i % 2) * 0.14, stH, 6), rockDarkMat);
+          stal.position.set(ax + (i % 2 ? 0.5 : -0.4), pg + 18.2 + archLift * 0.45 - stH * 0.4, pz + 4.2);
+          stal.rotation.x = Math.PI;
+          group.add(stal);
+        }
+      }
+
+      const emberMat = new THREE.MeshStandardMaterial({ color: 0xffa64d, emissive: 0xff7b1f, emissiveIntensity: 1.4, roughness: 0.4 });
+      for (const side of [-1, 1]) {
+        const bx = px + side * 9.8, bz = pz + 9.2;
+        cylinder(bx, pg + 0.9, bz, 0.45, 0.62, 2.4, rockDarkMat, { collide: true, segments: 8 });
+        cylinder(bx, pg + 2.15, bz, 0.72, 0.48, 0.42, stoneTrimMat, { collide: false, segments: 8 });
+        const flame = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), emberMat);
+        flame.position.set(bx, pg + 2.65, bz);
+        group.add(flame);
+        addPointLight(bx, pg + 3.0, bz, 0xffa252, 14, 24);
+      }
+
+      box(px, pg - 0.46, pz + 4.5, 28, 1.0, 19, rockDarkMat, { collide: false });
+
+      const makeGatePlaqueMat = (cw, ch, titlePx, subPx, footPx) => {
+        const cv = document.createElement('canvas');
+        cv.width = cw; cv.height = ch;
+        const c = cv.getContext('2d');
+        c.fillStyle = '#0a111d';
+        c.fillRect(0, 0, cw, ch);
+        const pad = Math.round(ch * 0.06);
+        c.strokeStyle = '#d9b26a';
+        c.lineWidth = Math.max(6, Math.round(ch * 0.025));
+        c.strokeRect(pad, pad, cw - pad * 2, ch - pad * 2);
+        c.strokeStyle = 'rgba(104, 204, 232, 0.55)';
+        c.lineWidth = Math.max(2, Math.round(ch * 0.008));
+        c.strokeRect(pad + 14, pad + 14, cw - (pad + 14) * 2, ch - (pad + 14) * 2);
+        const ey = Math.round(ch * 0.16);
+        for (let k = -2; k <= 2; k++) {
+          const ex = cw * 0.5 + k * Math.round(cw * 0.045);
+          c.fillStyle = k === 0 ? '#6ad8f5' : '#3ea4c4';
+          c.beginPath();
+          c.ellipse(ex, ey, Math.round(ch * 0.032), Math.round(ch * 0.017), 0, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.direction = 'rtl'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.font = `bold ${titlePx}px Cairo, Tahoma, Arial, sans-serif`;
+        c.fillStyle = '#f3d28f';
+        c.fillText('\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0630\u0627\u062a \u0627\u0644\u0639\u064a\u0648\u0646 \u0627\u0644\u062e\u0645\u0633', cw * 0.5, ch * 0.40);
+        c.font = `bold ${subPx}px Cairo, Tahoma, Arial, sans-serif`;
+        c.fillStyle = '#f4f7fb';
+        c.fillText('\u0627\u0636\u063a\u0637 \u200EV\u200E \u0644\u0643\u0634\u0641 \u0627\u0644\u0631\u0645\u0648\u0632 \u0648\u062a\u0641\u0639\u064a\u0644 \u0627\u0644\u062d\u0644\u0642\u0627\u062a', cw * 0.5, ch * 0.64);
+        c.font = `${footPx}px Cairo, Tahoma, Arial, sans-serif`;
+        c.fillStyle = '#7ad4ee';
+        c.fillText('\u0643\u0647\u0641 \u0627\u0644\u0635\u062f\u0649 \u0627\u0644\u0642\u062f\u064a\u0645', cw * 0.5, ch * 0.83);
+        const tex = new THREE.CanvasTexture(cv);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+        tex.anisotropy = 4; tex.needsUpdate = true;
+        return new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.28, roughness: 0.90, metalness: 0.06 });
+      };
+
+      const lintelMat = makeGatePlaqueMat(1024, 320, 66, 40, 30);
+      box(px, pg + 16.05, pz + 2.22, 11.4, 2.55, 0.34, stoneTrimMat, { collide: false });
+      const lintelSign = new THREE.Mesh(new THREE.PlaneGeometry(10.8, 2.25), lintelMat);
+      lintelSign.position.set(px, pg + 16.05, pz + 2.42);
+      group.add(lintelSign);
+
+      const steleMat = makeGatePlaqueMat(1024, 512, 74, 46, 36);
+      const steleGrp = new THREE.Group();
+      steleGrp.position.set(px + 6.9, pg, pz + 6.9);
+      steleGrp.rotation.y = -0.46;
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(5.1, 1.4, 1.05), rockDarkMat);
+      plinth.position.set(0, 0.4, 0); steleGrp.add(plinth);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(4.9, 2.7, 0.62), stoneTrimMat);
+      slab.position.set(0, 2.4, 0); slab.castShadow = true; slab.receiveShadow = true; steleGrp.add(slab);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(5.25, 0.34, 0.88), rockDarkMat);
+      cap.position.set(0, 3.85, 0); steleGrp.add(cap);
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(4.55, 2.28), steleMat);
+      face.position.set(0, 2.4, 0.33); steleGrp.add(face);
+      group.add(steleGrp);
+      registerCollider(px + 4.8, pg - 1, pz + 5.7, px + 9.0, pg + 4.0, pz + 8.1, { kind: 'plaque_stele' });
+
+      animated.push((time) => { mistMat.opacity = 0.36 + Math.sin(time * 1.1) * 0.08; });
+    }
     // KBS_FIVE_EYED_FIX_V1
     let resonanceStep = puzzleState.solved ? 3 : 0;
     const fiveEyedPuzzle = {
@@ -1700,7 +1863,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       const y = terrain.heightAt(x, z);
       box(x, y + 0.4, z, 14, 0.8, 5.5, materials.varion_basalt);
       if (i % 2 === 0) {
-        cylinder(x + 2, y + 4.2, z - 3.2, 0.9, 1.2, 8.4, materials.varion_basalt, { collide: true });
+        const _py = terrain.heightAt(x + 2, z - 3.2);
+        cylinder(x + 2, _py + 3.2, z - 3.2, 0.9, 1.2, 10.4, materials.varion_basalt, { collide: true });
       }
     }
     addLandmark('silent_winds', 'poi_guardian_citadel', px + 80, terrain.heightAt(px + 80, pz), pz, 'varion');
@@ -1791,8 +1955,36 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     addWindow(cx - 11.99, cg + 4.4, cz - 12, Math.PI * 0.5, 0.9, 1.1, { stoneFrame: true, ironMullions: true });
     addWindow(cx - 24.01, cg + 4.4, cz - 12, -Math.PI * 0.5, 0.9, 1.1, { stoneFrame: true, ironMullions: true });
     signPlane(cx - 18, cg + 5.0, cz - 5.8, 6.4, 3.2, materials.orenPlaque);
-    addInteractable('oren_chamber', 'codex_oren_message_title', cx - 18, cg + 3, cz - 4.8, 3.8,
-      () => ({ type: 'codex', id: 'codex_oren_message_title' }));
+    // KBS_SILENCE_SHRINE_KEEP_V1: Visible, grounded silence shrine preserved across Varion overhaul.
+    {
+      const sxS = cx - 18, szS = cz - 4.8;
+      const shrineGrp = new THREE.Group();
+      shrineGrp.userData.kbsPreserve = true;
+      const sBase = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.65, 0.9, 10), materials.varion_basalt);
+      sBase.position.set(sxS, cg + 0.35, szS);
+      sBase.castShadow = true; sBase.receiveShadow = true;
+      shrineGrp.add(sBase);
+      const sCol = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.62, 2.0, 10), materials.varion_basalt);
+      sCol.position.set(sxS, cg + 1.65, szS);
+      sCol.castShadow = true; sCol.receiveShadow = true;
+      shrineGrp.add(sCol);
+      const silenceCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.72, 0), glowBlue);
+      silenceCore.position.set(sxS, cg + 3.25, szS);
+      shrineGrp.add(silenceCore);
+      const silenceHalo = new THREE.Mesh(new THREE.TorusGeometry(1.25, 0.09, 8, 24), glowGold);
+      silenceHalo.position.set(sxS, cg + 3.25, szS);
+      shrineGrp.add(silenceHalo);
+      group.add(shrineGrp);
+      addPointLight(sxS, cg + 3.3, szS, 0x9ed8ff, 18, 26);
+      animated.push((time) => {
+        silenceCore.rotation.y = time * 0.9;
+        silenceCore.position.y = cg + 3.25 + Math.sin(time * 1.8) * 0.10;
+        silenceHalo.rotation.y = -time * 0.65;
+        silenceHalo.rotation.x = Math.PI * 0.28 + Math.sin(time * 1.2) * 0.18;
+      });
+    }
+    addInteractable('oren_chamber', 'char_silence', cx - 18, cg + 2.0, cz - 4.8, 5.2,
+      () => ({ type: 'npc', id: 'oren_chamber' }));
 
     // Acoustic Bell & Chime Sequence (Puzzle Archetype 4) in the Citadel.
     const chimes = [];
@@ -1813,6 +2005,16 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
           }
           return { type: 'chime', index: i, sequence: seq.slice() };
         });
+    }
+    // KBS_CHIME_FRAME_V1: Grounded support posts & crossbar for acoustic chimes (clear of oren_chamber)
+    for (const sxPost of [-12.2, 12.2]) {
+      const postX = cx + sxPost, postZ = cz - 4;
+      cylinder(postX, cg + 2.35, postZ, 0.24, 0.34, 6.7, materials.varion_basalt, { collide: false, segments: 8 });
+      box(postX, cg - 0.1, postZ, 0.95, 1.4, 0.95, arch.stone, { collide: false });
+    }
+    box(cx, cg + 5.65, cz - 4, 25.4, 0.36, 0.42, materials.lantern_brass, { collide: false });
+    for (let i = 0; i < 5; i++) {
+      cylinder(cx - 10 + i * 5, cg + 5.25, cz - 4, 0.045, 0.045, 0.85, materials.lantern_brass, { collide: false, segments: 6 });
     }
     puzzles.push({
       id: 'acoustic_bell_sequence',
@@ -1992,7 +2194,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   // -------------------------------------------------------------------------
   function buildMiravel() {
     const hx = -1080, hz = 1140, hg = terrain.heightAt(hx, hz);
-    addLandmark('blue_flame_harbor', 'poi_unsinkable_ship', hx, hg, hz, 'miravel');
+    addLandmark('blue_flame_harbor', 'poi_blue_flame_harbor', hx, hg, hz, 'miravel');
     addCampfire('campfire_harbor', hx + 16, hz - 18, 'miravel');
     // Wooden piers with pilings extending into the sea.
     for (let p = 0; p < 3; p++) {
@@ -2067,51 +2269,167 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       }
     }
 
-    // Forbidden Sea & colossal half-phased Unsinkable Ship "أثر الفجر" (t()).
+    // Forbidden Sea & colossal half-phased Unsinkable Ship (KBS_SHIP_OVERHAUL_V2)
     const sx = -1450, sz = 1750;
     const sy = WORLD.seaLevel + 4.5;
+    const deckTop = sy + 4.5;
+    const dockTop = WORLD.seaLevel + 1.35;
     addLandmark('unsinkable_ship', 'poi_unsinkable_ship', sx, sy, sz, 'miravel');
+
+    // Main hull & walkable deck (X: sx-29..sx+29, Z: sz-9..sz+9, top: sy+4.5)
     box(sx, sy, sz, 58, 9, 18, materials.miravel_planks, { kind: 'ship_deck', walkable: true });
-    box(sx - 22, sy + 6, sz, 14, 6, 14, materials.miravel_planks);
-    cylinder(sx + 4, sy + 22, sz, 0.45, 0.65, 32, materials.miravel_planks);
-    cylinder(sx - 14, sy + 18, sz, 0.4, 0.55, 26, materials.miravel_planks);
+    // Horizontal hull trim wales along both sides
+    for (const s of [-1, 1]) {
+      box(sx, sy + 3.6, sz + s * 9.18, 58.2, 0.55, 0.45, materials.miravel_slate, { collide: false });
+      box(sx, sy + 0.6, sz + s * 9.18, 58.2, 0.45, 0.4, materials.miravel_slate, { collide: false });
+    }
+
+    // Tapered pointed bow (+X side: sx+28.9 to sx+40.9) + bowsprit
+    const bowShape = new THREE.Shape();
+    bowShape.moveTo(0, -9.0);
+    bowShape.lineTo(12.0, 0);
+    bowShape.lineTo(0, 9.0);
+    bowShape.closePath();
+    const bowGeo = new THREE.ExtrudeGeometry(bowShape, { depth: 9.0, bevelEnabled: false });
+    const bowMesh = new THREE.Mesh(bowGeo, materials.miravel_planks);
+    bowMesh.rotation.x = -Math.PI * 0.5;
+    bowMesh.position.set(sx + 28.9, sy - 4.5, sz);
+    bowMesh.castShadow = true;
+    bowMesh.receiveShadow = true;
+    group.add(bowMesh);
+    // Walkable bow cap slab covering the inner triangle
+    box(sx + 32.2, sy, sz, 6.8, 9.0, 9.2, materials.miravel_planks, { kind: 'ship_deck', walkable: true });
+    const bowsprit = cylinder(sx + 43.0, sy + 6.4, sz, 0.18, 0.48, 14, materials.miravel_planks, { collide: false });
+    bowsprit.rotation.z = -1.25;
+    const bowOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), glowCyan);
+    bowOrb.position.set(sx + 49.5, sy + 8.6, sz);
+    group.add(bowOrb);
+
+    // Stern quarterdeck cabin pushed aft (X: sx-29.1..sx-20.9) so fourth_gate is wide open
+    box(sx - 25.0, sy + 7.2, sz, 8.2, 5.4, 15.6, materials.miravel_planks);
+    box(sx - 25.0, sy + 10.0, sz, 8.8, 0.45, 16.4, materials.miravel_slate, { collide: false });
+    for (const wzOff of [-4.2, 0, 4.2]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.4, 1.5), glowCyan);
+      win.position.set(sx - 29.15, sy + 7.4, sz + wzOff);
+      group.add(win);
+    }
+
+    // Deck railings with open boarding gaps at North (sx+6) and South (sx+10) gangplanks
+    const addRailSpan = (xStart, xEnd, zPos) => {
+      const len = xEnd - xStart;
+      if (len < 0.8) return;
+      const mid = (xStart + xEnd) * 0.5;
+      box(mid, deckTop + 1.05, zPos, len, 0.22, 0.22, materials.miravel_slate, { collide: false });
+      box(mid, deckTop + 0.55, zPos, len, 0.14, 0.16, materials.miravel_planks, { collide: false });
+      const posts = Math.max(2, Math.round(len / 4.2) + 1);
+      for (let i = 0; i < posts; i++) {
+        const px = xStart + (len * i) / (posts - 1);
+        cylinder(px, deckTop + 0.55, zPos, 0.11, 0.13, 1.15, materials.miravel_planks, { collide: false });
+      }
+    };
+    addRailSpan(sx - 20.6, sx + 2.6, sz - 8.75);
+    addRailSpan(sx + 9.4, sx + 28.4, sz - 8.75);
+    addRailSpan(sx - 20.6, sx + 6.6, sz + 8.75);
+    addRailSpan(sx + 13.4, sx + 28.4, sz + 8.75);
+
+    // Two masts with billowing sails, cross-yards & rigging (clear of fourth_gate and ramps)
+    const sailMat = new THREE.MeshStandardMaterial({
+      color: 0xdbeaf2, roughness: 0.88, metalness: 0.04, side: THREE.DoubleSide
+    });
+    const shipSails = [];
+    const addMast = (mx, height, sailW, sailH) => {
+      cylinder(mx, deckTop + height * 0.5, sz, 0.34, 0.58, height, materials.miravel_planks, { collide: true });
+      const yYard = deckTop + height * 0.62;
+      const yard = cylinder(mx + 0.3, yYard, sz, 0.14, 0.16, sailW + 1.8, materials.miravel_planks, { collide: false });
+      yard.rotation.x = Math.PI * 0.5;
+      const sailMesh = new THREE.Mesh(new THREE.PlaneGeometry(sailW, sailH), sailMat);
+      sailMesh.position.set(mx + 0.85, yYard - sailH * 0.48, sz);
+      sailMesh.rotation.y = Math.PI * 0.5;
+      sailMesh.castShadow = true;
+      group.add(sailMesh);
+      shipSails.push(sailMesh);
+      const topLantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.4, 0), glowCyan);
+      topLantern.position.set(mx, deckTop + height + 0.45, sz);
+      group.add(topLantern);
+    };
+    addMast(sx + 14, 29, 13.5, 11.5);
+    addMast(sx - 4, 23, 11.0, 9.0);
+    // Rigging stay lines
+    const addStay = (ax, ay, az, bx, by, bz) => {
+      const len = Math.hypot(bx - ax, by - ay, bz - az);
+      const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, len, 5), materials.miravel_slate);
+      stay.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+      stay.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(bx - ax, by - ay, bz - az).normalize()
+      );
+      group.add(stay);
+    };
+    addStay(sx + 14, deckTop + 26, sz, sx + 48.0, sy + 8.3, sz);
+    addStay(sx + 14, deckTop + 24, sz, sx - 4, deckTop + 21, sz);
+    addStay(sx - 4, deckTop + 20, sz, sx - 25, sy + 10.2, sz);
+
+    // Exterior glowing cyan hull ribs hugging outside the 18m-wide hull below deck
     for (let i = 0; i < 8; i++) {
-      const rib = new THREE.Mesh(new THREE.TorusGeometry(6.5, 0.25, 6, 14, Math.PI), glowCyan);
-      rib.position.set(sx - 24 + i * 7, sy - 3, sz);
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(9.38, 0.26, 6, 18, Math.PI), glowCyan);
+      rib.position.set(sx - 22 + i * 7.0, sy + 2.5, sz);
+      rib.rotation.x = Math.PI;
       rib.rotation.y = Math.PI * 0.5;
+      rib.scale.set(1, 0.72, 1);
       group.add(rib);
     }
-    signPlane(sx - 8, sy + 6.5, sz + 9.3, 9.5, 3.4, materials.shipPlaque);
-    // Fourth Gate (باب العبور) on deck.
-    const fourthGate = new THREE.Mesh(new THREE.TorusGeometry(5.5, 0.65, 10, 28), glowGold);
-    fourthGate.position.set(sx - 18, sy + 11, sz);
+    signPlane(sx - 8, sy + 6.5, sz + 9.42, 9.5, 3.4, materials.shipPlaque);
+
+    // Fourth Gate (open aft deck at sx-15, clear of stern cabin and mizzen mast)
+    cylinder(sx - 15, deckTop + 0.28, sz, 2.2, 2.6, 0.56, materials.miravel_slate, { collide: false, segments: 12 });
+    const fourthGate = new THREE.Mesh(new THREE.TorusGeometry(4.8, 0.58, 10, 28), glowGold);
+    fourthGate.position.set(sx - 15, sy + 10.2, sz);
     group.add(fourthGate);
-    addVolumetricCone(sx - 18, sy + 5, sz, 5.0, 22, 0xf2d79f, 0.8, 33.1);
-    addPointLight(sx, sy + 10, sz, 0x7fe6ff, 45, 80);
+    addVolumetricCone(sx - 15, sy + 5.0, sz, 4.6, 20, 0xf2d79f, 0.8, 33.1);
+    addPointLight(sx - 15, sy + 10.0, sz, 0xf2d79f, 28, 45);
+    addPointLight(sx + 8, sy + 10.5, sz, 0x7fe6ff, 42, 80);
     animated.push((time) => {
       fourthGate.rotation.z = time * 0.18;
+      for (let i = 0; i < shipSails.length; i++) {
+        shipSails[i].rotation.y = Math.PI * 0.5 + Math.sin(time * 0.8 + i) * 0.04;
+      }
     });
-    addInteractable('fourth_gate', 'q_mq24_title', sx - 18, sy + 6, sz + 5, 7.5,
+    addInteractable('fourth_gate', 'q_mq24_title', sx - 15, deckTop + 1.4, sz + 1.6, 7.5,
       () => ({ type: 'gate', id: 'fourth', message: t('q_mq23_title') }));
 
-    // KBS_SHIP_BOARDING_V1: Walkable wooden boarding gangplanks (North & East) with cyan lanterns
+    // Floating boarding docks + smooth walkable gangplanks (North & South) + [E] ladders
     {
-      const deckTop = sy + 4.55;
-      const addShipRamp = (x0, z0, x1, z1, width) => {
-        const y0 = Math.max(terrain.heightAt(x0, z0), WORLD.seaLevel + 0.35);
+      const addFloatingDock = (dx, dz, rampX) => {
+        box(dx, WORLD.seaLevel + 0.90, dz, 11.0, 0.9, 9.0, materials.miravel_planks, { kind: 'ship_dock', walkable: true });
+        for (const cxOff of [-4.8, 4.8]) {
+          for (const czOff of [-3.8, 3.8]) {
+            cylinder(dx + cxOff, WORLD.seaLevel - 1.5, dz + czOff, 0.36, 0.42, 7.0, materials.miravel_slate, { collide: false });
+          }
+        }
+        // Subtle submerged boarding steps off the outer edge for swimming players
+        const dir = dz < sz ? -1 : 1;
+        for (let s = 1; s <= 3; s++) {
+          const stepY = dockTop - s * 0.32;
+          box(rampX, stepY - 0.3, dz + dir * (4.5 + s * 1.4), 5.6, 0.6, 1.6,
+            materials.miravel_planks, { kind: 'ship_dock', walkable: true });
+        }
+      };
+
+      const addShipGangplank = (x0, z0, x1, z1, width) => {
+        const y0 = dockTop - 0.02;
         const y1 = deckTop;
         const dx = x1 - x0, dz = z1 - z0;
         const horiz = Math.hypot(dx, dz);
         const rise = y1 - y0;
+        const rampLen = Math.hypot(horiz, rise);
         const pitch = Math.atan2(rise, horiz);
         const yaw = Math.atan2(dx, dz);
 
-        // Visual plank gangplank
         const plank = new THREE.Mesh(
-          new THREE.BoxGeometry(width, 0.55, Math.hypot(horiz, rise) + 0.8),
+          new THREE.BoxGeometry(width, 0.5, rampLen + 0.8),
           materials.miravel_planks
         );
-        plank.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5 - 0.25, (z0 + z1) * 0.5);
+        plank.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5 - 0.24, (z0 + z1) * 0.5);
         plank.rotation.order = 'YXZ';
         plank.rotation.y = yaw;
         plank.rotation.x = -pitch;
@@ -2119,37 +2437,219 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         plank.receiveShadow = true;
         group.add(plank);
 
-        // Walkable step slabs (small rise < stepHeight for smooth climbing)
-        const steps = 22;
+        // Visual handrails outside the walking lane
+        for (const side of [-1, 1]) {
+          const rail = new THREE.Mesh(
+            new THREE.BoxGeometry(0.18, 0.18, rampLen + 0.4),
+            materials.miravel_slate
+          );
+          rail.position.set((x0 + x1) * 0.5 + side * (width * 0.5 + 0.08), (y0 + y1) * 0.5 + 1.05, (z0 + z1) * 0.5);
+          rail.rotation.order = 'YXZ';
+          rail.rotation.y = yaw;
+          rail.rotation.x = -pitch;
+          group.add(rail);
+          for (let pIdx = 0; pIdx <= 4; pIdx++) {
+            const f = pIdx / 4;
+            cylinder(x0 + dx * f + side * (width * 0.5 + 0.08), y0 + rise * f + 0.52, z0 + dz * f,
+              0.10, 0.12, 1.15, materials.miravel_planks, { collide: false });
+          }
+        }
+
+        // Walkable step slabs (~0.32m per step, well below PHYSICS.stepHeight = 1.2)
+        const steps = 26;
         const stepSpan = Math.max(horiz / steps + 0.45, 1.4);
         for (let i = 0; i <= steps; i++) {
           const f = i / steps;
           const rx = x0 + dx * f;
           const rz = z0 + dz * f;
-          const topY = y0 + rise * f + 0.05;
-          const slabW = Math.abs(dx) > Math.abs(dz) ? stepSpan : width;
-          const slabD = Math.abs(dx) > Math.abs(dz) ? width : stepSpan;
-          const slab = box(rx, topY - 0.45, rz, slabW, 0.9, slabD,
+          const topY = y0 + rise * f + 0.02;
+          const slab = box(rx, topY - 0.45, rz, width, 0.9, stepSpan,
             materials.miravel_planks, { kind: 'ship_ramp', walkable: true });
           slab.visible = false;
         }
 
         // Cyan guide lanterns at foot and top of ramp
         for (const [lx, ly, lz] of [[x0, y0, z0], [x1, y1, z1]]) {
-          for (const s of [-1, 1]) {
-            const ox = Math.abs(dx) > Math.abs(dz) ? 0 : s * (width * 0.5 + 0.3);
-            const oz = Math.abs(dx) > Math.abs(dz) ? s * (width * 0.5 + 0.3) : 0;
-            cylinder(lx + ox, ly + 1.1, lz + oz, 0.16, 0.2, 2.2, materials.miravel_planks, { collide: false });
+          for (const side of [-1, 1]) {
+            const ox = side * (width * 0.5 + 0.36);
+            cylinder(lx + ox, ly + 1.1, lz, 0.16, 0.2, 2.2, materials.miravel_planks, { collide: false });
             const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), glowCyan);
-            orb.position.set(lx + ox, ly + 2.4, lz + oz);
+            orb.position.set(lx + ox, ly + 2.4, lz);
             group.add(orb);
           }
         }
       };
 
-      // North approach gangplank (-Z side) & East bow gangplank (+X side)
-      addShipRamp(sx + 6, sz - 32, sx + 6, sz - 7, 5.2);
-      addShipRamp(sx + 54, sz, sx + 27, sz, 5.2);
+      // North dock & gangplank (Miravel Harbor approach side)
+      addFloatingDock(sx + 6, sz - 35.5, sx + 6);
+      addShipGangplank(sx + 6, sz - 31.5, sx + 6, sz - 7.5, 5.6);
+
+      // South dock & gangplank
+      addFloatingDock(sx + 10, sz + 35.5, sx + 10);
+      addShipGangplank(sx + 10, sz + 31.5, sx + 10, sz + 7.5, 5.4);
+
+      // Visible hanging rope ladder on mid-hull North side
+      for (const side of [-0.6, 0.6]) {
+        cylinder(sx - 2 + side, sy + 0.4, sz - 9.35, 0.06, 0.06, 9.6, materials.miravel_slate, { collide: false });
+      }
+      for (let ry = WORLD.seaLevel + 0.4; ry <= deckTop - 0.2; ry += 0.65) {
+        box(sx - 2, ry, sz - 9.35, 1.3, 0.08, 0.12, materials.miravel_planks, { collide: false });
+      }
+
+      // [E] fallback boarding points (North dock, South dock, North hull rope ladder)
+      addInteractable('ship_board_north', 'ship_board_prompt', sx + 6, dockTop + 1.2, sz - 33.5, 6.5,
+        () => ({ type: 'shipBoard', dest: { x: sx + 6, y: deckTop + 0.08, z: sz - 3.5, yaw: Math.PI } }));
+      addInteractable('ship_board_south', 'ship_board_prompt', sx + 10, dockTop + 1.2, sz + 33.5, 6.5,
+        () => ({ type: 'shipBoard', dest: { x: sx + 10, y: deckTop + 0.08, z: sz + 3.5, yaw: 0 } }));
+      addInteractable('ship_board_ladder', 'ship_board_prompt', sx - 2, WORLD.seaLevel + 1.8, sz - 11.0, 6.0,
+        () => ({ type: 'shipBoard', dest: { x: sx - 2, y: deckTop + 0.08, z: sz - 4.5, yaw: Math.PI } }));
+
+      // [E] disembark points on deck next to North & South gangplank landings
+      addInteractable('ship_disembark_north', 'ship_disembark_prompt', sx + 11.2, deckTop + 1.2, sz - 6.8, 4.2,
+        () => ({ type: 'shipBoard', dest: { x: sx + 6, y: dockTop + 0.08, z: sz - 36.0, yaw: Math.PI } }));
+      addInteractable('ship_disembark_south', 'ship_disembark_prompt', sx + 15.0, deckTop + 1.2, sz + 6.8, 4.2,
+        () => ({ type: 'shipBoard', dest: { x: sx + 10, y: dockTop + 0.08, z: sz + 36.0, yaw: 0 } }));
+
+      // KBS_SEA_BRIDGE_V1: Straight lantern-lit timber pier from Miravel Harbor (-1118, 1172) to Unsinkable Ship North Dock (-1444, 1713)
+      {
+        const bx0 = -1118, bz0 = 1172;
+        const bx1 = sx + 6, bz1 = sz - 37.5; // (-1444, 1712.5) flush into North Floating Dock
+        const by0 = Math.max(terrain.heightAt(bx0, bz0) + 0.05, dockTop);
+        const by1 = dockTop;
+        const dx = bx1 - bx0, dz = bz1 - bz0;
+        const totalLen = Math.hypot(dx, dz);
+        const dirX = dx / totalLen, dirZ = dz / totalLen;
+        const perpX = -dirZ, perpZ = dirX;
+        const yaw = Math.atan2(dx, dz);
+        const rampDist = 34;
+        const bridgeW = 6.0;
+
+        const pierGrp = new THREE.Group();
+        pierGrp.name = 'KBS_MiravelSeaPier';
+        pierGrp.userData.kbsPreserve = true;
+
+        const yAtDist = (dist) => {
+          if (dist <= 0) return by0;
+          if (dist >= rampDist) return by1;
+          const u = dist / rampDist;
+          return by0 + (by1 - by0) * u;
+        };
+
+        // Visual deck spans (sloped harbor ramp + crisp tiled flat spans across sea)
+        const addDeckSpan = (d0, d1) => {
+          const y0 = yAtDist(d0), y1 = yAtDist(d1);
+          const spanH = d1 - d0;
+          const rise = y1 - y0;
+          const len3d = Math.hypot(spanH, rise);
+          const pitch = Math.atan2(rise, spanH);
+          const midD = (d0 + d1) * 0.5;
+          const mx = bx0 + dirX * midD;
+          const mz = bz0 + dirZ * midD;
+          const my = (y0 + y1) * 0.5;
+
+          const deck = new THREE.Mesh(new THREE.BoxGeometry(bridgeW, 0.45, len3d + 0.2), materials.miravel_planks);
+          deck.position.set(mx, my - 0.225, mz);
+          deck.rotation.order = 'YXZ';
+          deck.rotation.y = yaw;
+          deck.rotation.x = -pitch;
+          deck.receiveShadow = true;
+          pierGrp.add(deck);
+
+          for (const side of [-1, 1]) {
+            const ox = perpX * side * (bridgeW * 0.5 - 0.14);
+            const oz = perpZ * side * (bridgeW * 0.5 - 0.14);
+            const curb = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, len3d + 0.15), materials.miravel_slate);
+            curb.position.set(mx + ox, my + 0.14, mz + oz);
+            curb.rotation.order = 'YXZ';
+            curb.rotation.y = yaw;
+            curb.rotation.x = -pitch;
+            pierGrp.add(curb);
+
+            const rail = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, len3d + 0.15), materials.miravel_planks);
+            rail.position.set(mx + ox, my + 1.05, mz + oz);
+            rail.rotation.order = 'YXZ';
+            rail.rotation.y = yaw;
+            rail.rotation.x = -pitch;
+            pierGrp.add(rail);
+          }
+        };
+
+        // Sloped approach from harbor
+        addDeckSpan(0, rampDist);
+        // Flat sea causeway spans every 24m
+        for (let d = rampDist; d < totalLen; d += 24) {
+          addDeckSpan(d, Math.min(totalLen, d + 24));
+        }
+
+        // Instanced support pilings & railing posts (1 draw call each)
+        const pilingStep = 12;
+        const pilingCount = (Math.floor(totalLen / pilingStep) + 1) * 2;
+        const pilingInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.30, 8.5, 7), materials.miravel_slate, pilingCount);
+        const postInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.10, 0.11, 1.25, 6), materials.miravel_planks, pilingCount);
+        const dummy = new THREE.Object3D();
+        let pi = 0;
+        for (let d = 0; d <= totalLen && pi < pilingCount; d += pilingStep) {
+          const py = yAtDist(d);
+          for (const side of [-1, 1]) {
+            if (pi >= pilingCount) break;
+            const pxP = bx0 + dirX * d + perpX * side * (bridgeW * 0.5 - 0.16);
+            const pzP = bz0 + dirZ * d + perpZ * side * (bridgeW * 0.5 - 0.16);
+            dummy.position.set(pxP, py - 4.35, pzP);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            pilingInst.setMatrixAt(pi, dummy.matrix);
+
+            dummy.position.set(pxP, py + 0.55, pzP);
+            dummy.updateMatrix();
+            postInst.setMatrixAt(pi, dummy.matrix);
+            pi++;
+          }
+        }
+        pilingInst.count = pi;
+        postInst.count = pi;
+        pilingInst.instanceMatrix.needsUpdate = true;
+        postInst.instanceMatrix.needsUpdate = true;
+        pierGrp.add(pilingInst, postInst);
+
+        // Instanced glowing blue-flame guide lanterns along pier (2 draw calls)
+        const lanternStep = 36;
+        const lanternCount = (Math.floor(totalLen / lanternStep) + 1) * 2;
+        const lPostInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.15, 2.7, 6), materials.miravel_slate, lanternCount);
+        const lOrbInst = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.32, 0), glowCyan, lanternCount);
+        let li = 0;
+        for (let d = 8; d <= totalLen && li < lanternCount; d += lanternStep) {
+          const py = yAtDist(d);
+          for (const side of [-1, 1]) {
+            if (li >= lanternCount) break;
+            const lxL = bx0 + dirX * d + perpX * side * (bridgeW * 0.5 + 0.25);
+            const lzL = bz0 + dirZ * d + perpZ * side * (bridgeW * 0.5 + 0.25);
+            dummy.position.set(lxL, py + 1.35, lzL);
+            dummy.updateMatrix();
+            lPostInst.setMatrixAt(li, dummy.matrix);
+
+            dummy.position.set(lxL, py + 2.85, lzL);
+            dummy.updateMatrix();
+            lOrbInst.setMatrixAt(li, dummy.matrix);
+            li++;
+          }
+        }
+        lPostInst.count = li;
+        lOrbInst.count = li;
+        lPostInst.instanceMatrix.needsUpdate = true;
+        lOrbInst.instanceMatrix.needsUpdate = true;
+        pierGrp.add(lPostInst, lOrbInst);
+        group.add(pierGrp);
+
+        // Dense smooth walkable colliders along the pier (step <= 0.18m on ramp, seamless over water)
+        for (let d = 0; d <= totalLen; d += (d < rampDist ? 2.0 : 3.8)) {
+          const topY = yAtDist(d);
+          const cxB = bx0 + dirX * d;
+          const czB = bz0 + dirZ * d;
+          registerCollider(cxB - 3.3, topY - 1.1, czB - 3.3, cxB + 3.3, topY, czB + 3.3,
+            { kind: 'sea_bridge', walkable: true });
+        }
+      }
     }
 
     // Phase-Tide Weight Lock (Puzzle Archetype 5) at the harbor.
@@ -2375,15 +2875,26 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   buildMiravel();
   buildArcadiaAndOrNoor();
 
+  // KBS_PURGE_PRESERVE_V1: Keep Unsinkable Ship & Sea Pier colliders active
+  const _kbsKeepKinds = new Set(['ship_deck', 'ship_ramp', 'ship_dock', 'sea_bridge']);
   for (let i = _kbsColStart; i < colliders.length; i++) {
-    if (colliders[i]) colliders[i].active = false;
+    const c = colliders[i];
+    if (!c) continue;
+    const cxC = (c.minX + c.maxX) * 0.5;
+    const czC = (c.minZ + c.maxZ) * 0.5;
+    const nearShip = (cxC + 1450) * (cxC + 1450) + (czC - 1750) * (czC - 1750) < 110 * 110;
+    if (!nearShip && !_kbsKeepKinds.has(c.kind)) c.active = false;
   }
   const _kbsTmpV = new THREE.Vector3();
   for (let r = 0; r < _kbsRoots.length; r++) {
     _kbsRoots[r].updateMatrixWorld(true);
     _kbsRoots[r].traverse((o) => {
       if (_kbsPreMeshes.has(o) || !o.isMesh) return;
+      for (let anc = o; anc; anc = anc.parent) {
+        if (anc.userData && anc.userData.kbsPreserve) return;
+      }
       o.getWorldPosition(_kbsTmpV);
+      if ((_kbsTmpV.x + 1450) * (_kbsTmpV.x + 1450) + (_kbsTmpV.z - 1750) * (_kbsTmpV.z - 1750) < 110 * 110) return;
       for (let k = 0; k < _kbsKeepCoords.length; k++) {
         const kc = _kbsKeepCoords[k];
         const dx = _kbsTmpV.x - kc.x;
@@ -2790,7 +3301,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
 
     function levelPillar(x, z, baseY, r, h, mat, capMat = null, collide = true) {
       part(root, gCyl, mat, x, baseY + h * 0.5 - 1.5, z, r, h + 3.0, r, 0, 0, 0, true);
-      part(root, gBox, capMat || mat, x, baseY + 0.45, z, r * 2.55, 1.1, r * 2.55, 0, 0, 0, true);
+      part(root, gBox, capMat || mat, x, baseY - 0.55, z, r * 2.55, 3.1, r * 2.55, 0, 0, 0, true);
       if (capMat) {
         part(root, gBox, capMat, x, baseY + h + 0.35, z, r * 2.75, 0.85, r * 2.75, 0, 0, 0, true);
       }
@@ -2883,7 +3394,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
 
     function addBrazier(x, z, baseY, pedMat, glowMat) {
-      part(root, gCyl, pedMat, x, baseY + 1.1, z, 0.52, 2.6, 0.52);
+      part(root, gCyl, pedMat, x, baseY + 0.3, z, 0.52, 4.2, 0.52);
+      part(root, gBox, pedMat, x, baseY - 0.55, z, 1.35, 1.6, 1.35);
       part(root, gCyl, pedMat, x, baseY + 2.45, z, 0.92, 0.42, 0.92);
       part(root, gOct, glowMat, x, baseY + 3.15, z, 0.62, 0.95, 0.62, 0, 0, 0, false);
     }
@@ -2892,7 +3404,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       const g = new THREE.Group();
       g.position.set(x, baseY, z);
       g.rotation.y = rotY;
-      part(g, gCyl, poleMat, 0, 4.2, 0, 0.14, 8.8, 0.14);
+      part(g, gCyl, poleMat, 0, 3.2, 0, 0.14, 10.8, 0.14);
+      part(g, gBox, poleMat, 0, -0.45, 0, 0.68, 1.5, 0.68);
       part(g, gBox, poleMat, 0, 7.8, 0.9, 0.16, 0.16, 2.0);
       part(g, gBox, clothMat, 0, 5.7, 1.0, 0.08, 3.8, 1.5);
       root.add(g);
@@ -3112,7 +3625,8 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       else if (lm.id === 'sunken_city') buildZahirCity(lm.x, lm.z);
       else if (lm.id === 'oasis_mirrors') buildZahirOasis(lm.x, lm.z);
       else if (lm.id === 'blue_flame_harbor') buildMiravelHarbor(lm.x, lm.z);
-      else if (lm.id === 'unsinkable_ship') addGalleon(lm.x, lm.z, 0.35, 1.85);
+      // KBS_DEDUP_SHIP_V1: unsinkable_ship is already built in buildMiravel()
+      // else if (lm.id === 'unsinkable_ship') addGalleon(lm.x, lm.z, 0.35, 1.85);
       else if (lm.id === 'terraces_dusk') buildArcadiaCapital(lm.x, lm.z);
       else if (lm.id === 'spire_fifth_gate') buildArcadiaSpireSanctuary(lm.x, lm.z);
       else if (lm.id === 'grand_archive') buildArcadiaArchive(lm.x, lm.z);

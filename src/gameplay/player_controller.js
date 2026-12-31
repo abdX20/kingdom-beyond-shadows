@@ -141,7 +141,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
 
   // Instant, safe fast-travel: pre-warms chunks, cancels sailing/combat/motion,
   // and snaps player, avatar and spring-arm camera to solid ground at (x, z, yaw).
-  function teleportTo(x, z, yaw) {
+  function teleportTo(x, z, yaw, overrideY) {
     if (terrain && typeof terrain.prewarmAt === 'function') terrain.prewarmAt(x, z);
     if (player.sailing) setSailing(false);
 
@@ -162,7 +162,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     player.moveSpeed = 0;
     player.pose = 'idle';
 
-    const ground = terrain.heightAt(x, z);
+    const ground = Number.isFinite(overrideY) ? overrideY : terrain.heightAt(x, z);
     player.pos.x = x;
     player.pos.z = z;
     player.feetY = ground;

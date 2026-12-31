@@ -1056,6 +1056,61 @@ export class Engine {
     this.showToast(t('hud_echo_active'));
     if (this.audio) this.audio.playEcho();
     if (this.quests) this.quests.notifyEchoUsed(origin);
+    // KBS_ECHO_WAVE_V1: Reusable self-cleaning 3D cyan pulse ring (plus gate resonance wave)
+    if (this.scene && origin) {
+      if (!this._echoWaveRings) {
+        const ringGeo = new THREE.RingGeometry(0.82, 1.0, 48);
+        const mkRing = (hex) => {
+          const mat = new THREE.MeshBasicMaterial({
+            color: hex, transparent: true, opacity: 0, side: THREE.DoubleSide,
+            depthWrite: false, blending: THREE.AdditiveBlending
+          });
+          const mesh = new THREE.Mesh(ringGeo, mat);
+          mesh.visible = false;
+          mesh.frustumCulled = false;
+          this.scene.add(mesh);
+          return mesh;
+        };
+        this._echoWaveRings = { player: mkRing(0x7fe6ff), gate: mkRing(0xf2d79f), raf: 0 };
+      }
+      const ew = this._echoWaveRings;
+      if (ew.raf) cancelAnimationFrame(ew.raf);
+      ew.player.position.set(origin.x, (origin.y || 0) + 0.35, origin.z);
+      ew.player.rotation.set(-Math.PI * 0.5, 0, 0);
+      ew.player.visible = true;
+      const gDist = Math.hypot(origin.x - (-610), origin.z - (-150));
+      const nearGate = gDist < 42;
+      if (nearGate) {
+        const gy = this.terrain ? this.terrain.heightAt(-610, -150) : origin.y;
+        ew.gate.position.set(-610, gy + 6.8, -147.2);
+        ew.gate.rotation.set(0, 0, 0);
+        ew.gate.visible = true;
+      } else {
+        ew.gate.visible = false;
+      }
+      const startMs = performance.now();
+      const maxR = Math.min(Math.max(radius || 28, 12), 45);
+      const step = (now) => {
+        const k = Math.min(1, (now - startMs) / 950);
+        const ease = 1 - Math.pow(1 - k, 2);
+        ew.player.scale.setScalar(1 + ease * maxR);
+        ew.player.material.opacity = (1 - k) * 0.72;
+        if (nearGate) {
+          ew.gate.scale.setScalar(2.6 + ease * 9.5);
+          ew.gate.material.opacity = (1 - k) * 0.85;
+        }
+        if (k < 1) {
+          ew.raf = requestAnimationFrame(step);
+        } else {
+          ew.player.visible = false;
+          ew.gate.visible = false;
+          ew.player.material.opacity = 0;
+          ew.gate.material.opacity = 0;
+          ew.raf = 0;
+        }
+      };
+      ew.raf = requestAnimationFrame(step);
+    }
   }
 
   updateCameraLook() {
@@ -1131,6 +1186,12 @@ export class Engine {
     } else if (result.type === 'secretReveal') {
       this.chromaticPulse.value = 0.8;
       this.showToast(t('hud_codex_unlocked', { title: safeT(result.id) || t('hud_active_quest') }));
+    } else if (result.type === 'shipBoard' && result.dest) {
+      this.playerController.teleportTo(result.dest.x, result.dest.z, result.dest.yaw, result.dest.y);
+      if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
+        this.ai.warpCompanionsTo(result.dest.x, result.dest.z, result.dest.yaw, result.dest.y);
+      }
+      this.showToast(t(result.labelKey || 'ship_board_prompt'));
     } else if (result.type === 'codex') {
       this.showToast(t('hud_codex_unlocked', { title: safeT(result.id) || t('hud_active_quest') }));
     } else if (result.type === 'npc') {
@@ -1146,7 +1207,7 @@ export class Engine {
       this.player.stamina = this.player.maxStamina;
       this.player.focus = this.player.maxFocus;
       this.showToast(t('hud_save_success'));
-      if (this.audio) this.audio.playQuest();
+      if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
       if (this.menus) this.menus.saveGame(false);
     } else if (result.type === 'story') {
       this.showToast(t('hud_codex_unlocked', { title: t('poi_ash_village') }));
@@ -1203,6 +1264,22 @@ export class Engine {
     }
     // KBS_QUEST_TICK_V1: Keep proximity quests (reach/visit) updating during active gameplay
     if (this.quests) this.quests.update(dt, this.player ? this.player.pos : null);
+
+    // q_silence: completing the oren_chamber dialogue OR defeating the Guardian of Silence advances the quest.
+    if (this.quests && this.ai && typeof this.quests.getTarget === 'function') {
+      const qTarget = this.quests.getTarget();
+      if (qTarget && qTarget.id === 'oren_chamber') {
+        const stats = typeof this.ai.getStats === 'function' ? this.ai.getStats() : null;
+        if (stats && !stats.bossActive && !this._silenceBossRewarded) {
+          this._silenceBossRewarded = true;
+          if (typeof this.quests.tryAdvance === 'function') {
+            this.quests.tryAdvance('q_silence');
+          }
+          this.showToast('تم إسكات حارس الصمت. الحقيقة تقترب.');
+          if (this.audio) this.audio.playQuest();
+        }
+      }
+    }
 
     this.echoCooldown = Math.max(0, this.echoCooldown - dt);
     const interactResult = this.input.pressedAction(ACTIONS.interact) ? this.handleInteract() : null;
