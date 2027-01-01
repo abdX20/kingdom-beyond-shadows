@@ -66,6 +66,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     lastMoveDir: new THREE.Vector3(Math.sin(1.9), 0, -Math.cos(1.9)),
     // camera
     camDistance: CAMERA.distance,
+    desiredCamDist: CAMERA.distance,
     camYaw: 1.9,
     camPitch: 0.16,
     camShake: 0,
@@ -347,7 +348,14 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
 
   function beginDodge(inputX, inputY) {
     if (player.dodgeTimer > 0 || player.dodgeCooldown > 0 || player.stamina < COMBAT.dodgeCost) return false;
-    if (player.attack) return false;
+    // KBS_BATCH1_PC_V1: Allow defensive dodge cancel during startup or recovery
+    if (player.attack) {
+      if (player.attack.timer >= player.attack.hitEnd || player.attack.timer < player.attack.hitStart) {
+        player.attack = null;
+      } else {
+        return false;
+      }
+    }
     player.stamina = Math.max(0, player.stamina - COMBAT.dodgeCost);
     player.staminaRegenDelay = COMBAT.staminaRegenDelay;
     player.dodgeTimer = COMBAT.dodgeDuration;
@@ -388,7 +396,14 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function beginParry() {
-    if (player.parryTimer > 0 || player.dodgeTimer > 0 || player.attack || player.sailing) return false;
+    if (player.parryTimer > 0 || player.dodgeTimer > 0 || player.sailing) return false;
+    if (player.attack) {
+      if (player.attack.timer >= player.attack.hitEnd || player.attack.timer < player.attack.hitStart) {
+        player.attack = null;
+      } else {
+        return false;
+      }
+    }
     player.parryTimer = COMBAT.parryCooldown;
     player.parryWindow = COMBAT.parryWindow;
     player.pose = 'parry';
@@ -800,11 +815,44 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     return tMin;
   }
 
+  function adjustZoom(deltaY) {
+    if (!Number.isFinite(deltaY)) return;
+    player.desiredCamDist = clamp(
+      (player.desiredCamDist || CAMERA.distance) + deltaY * CAMERA.zoomSpeed,
+      CAMERA.minDistance,
+      CAMERA.maxDistance
+    );
+  }
+
   function updateCamera(dt, cameraRef, terrainRef) {
     dt = clamp(dt || 0, 0, PHYSICS.maxDt);
     const terrainNow = terrainRef || terrain;
-    const targetDist = player.lockOn ? CAMERA.distance * 0.92 : CAMERA.distance;
-    player.camDistance = lerp(player.camDistance, targetDist, clamp(dt * 4, 0, 1));
+
+    // Auto-clear invalid/out-of-range lock target & smoothly steer camera toward locked enemy
+    if (player.lockOn) {
+      const lt = player.lockTarget;
+      const tp = lt && (lt.position || lt.pos);
+      if (!lt || lt.alive === false || lt.dead || !tp || tp.distanceTo(player.pos) > COMBAT.lockOnRange * 1.35) {
+        player.lockOn = false;
+        player.lockTarget = null;
+      } else {
+        const ldx = tp.x - player.pos.x;
+        const ldz = tp.z - player.pos.z;
+        if (ldx * ldx + ldz * ldz > 0.25) {
+          const desiredYaw = Math.atan2(ldx, -ldz);
+          let diff = desiredYaw - player.yaw;
+          diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+          player.yaw += diff * clamp(dt * 7.5, 0, 1);
+        }
+        const horiz = Math.max(2.2, Math.hypot(ldx, ldz));
+        const desiredPitch = clamp(Math.atan2((tp.y + 1.25) - (player.feetY + CAMERA.height), horiz) - 0.14, -0.55, 0.35);
+        player.pitch = lerp(player.pitch, desiredPitch, clamp(dt * 5.0, 0, 1));
+      }
+    }
+
+    const baseDist = player.desiredCamDist || CAMERA.distance;
+    const targetDist = player.lockOn ? Math.max(CAMERA.minDistance, baseDist * 0.90) : baseDist;
+    player.camDistance = lerp(player.camDistance, targetDist, clamp(dt * 6, 0, 1));
 
     const cp = Math.cos(player.pitch);
     const sp = Math.sin(player.pitch);
@@ -815,7 +863,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       const tp = player.lockTarget.position || player.lockTarget.pos;
       SCRATCH_CAM_PIVOT.y = lerp(
         SCRATCH_CAM_PIVOT.y,
-        (player.feetY + (tp.y || player.feetY + 1.2)) * 0.5 + 0.8,
+        (player.feetY + (tp.y || player.feetY + 1.2)) * 0.5 + 0.85,
         0.25
       );
     }
@@ -828,7 +876,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     const minY = terrainNow.heightAt(SCRATCH_CAM_POS.x, SCRATCH_CAM_POS.z) + 1.1;
     if (SCRATCH_CAM_POS.y < minY) SCRATCH_CAM_POS.y = minY;
 
-    // Pull the spring arm in when a static collider blocks the pivot->camera line.
+    // Pull the spring arm in immediately when a static collider blocks the pivot->camera line.
+    let wallBlocked = false;
     if (spatialHash3D) {
       const dx = SCRATCH_CAM_POS.x - SCRATCH_CAM_PIVOT.x;
       const dy = SCRATCH_CAM_POS.y - SCRATCH_CAM_PIVOT.y;
@@ -851,8 +900,9 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
         if (t > 0.04 && t < bestT) bestT = t;
       }
       if (bestT < 1) {
+        wallBlocked = true;
         SCRATCH_CAM_POS.copy(SCRATCH_CAM_PIVOT).addScaledVector(
-          SCRATCH_MOVE.set(dx, dy, dz), Math.max(0.12, bestT - 0.08)
+          SCRATCH_MOVE.set(dx, dy, dz), Math.max(0.14, bestT - 0.12)
         );
         const camMinY = terrainNow.heightAt(SCRATCH_CAM_POS.x, SCRATCH_CAM_POS.z) + 1.0;
         if (SCRATCH_CAM_POS.y < camMinY) SCRATCH_CAM_POS.y = camMinY;
@@ -866,7 +916,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       SCRATCH_CAM_POS.y += Math.cos(player.animTime * 35) * s;
     }
 
-    cameraRef.position.lerp(SCRATCH_CAM_POS, clamp(dt * 10, 0, 1));
+    // Fast snap inward on wall hit (prevents clipping), smooth ease back outward
+    cameraRef.position.lerp(SCRATCH_CAM_POS, wallBlocked ? clamp(dt * 30, 0, 1) : clamp(dt * 10, 0, 1));
     SCRATCH_LOOK.copy(SCRATCH_CAM_PIVOT).addScaledVector(SCRATCH_FWD, 18);
     cameraRef.lookAt(SCRATCH_LOOK);
   }
@@ -905,6 +956,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     teleportTo,
     update,
     updateCamera,
+    adjustZoom,
     setLookDelta,
     setLookFromPad,
     beginDodge,

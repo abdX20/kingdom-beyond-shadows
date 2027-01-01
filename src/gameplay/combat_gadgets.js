@@ -716,6 +716,7 @@ export function createCombatAndGadgets({
   }
 
   return {
+    getCombo: () => ({ count: state.comboCount, timer: state.comboTimer }),
     state,
     GADGETS,
     equip,

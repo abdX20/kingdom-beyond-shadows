@@ -733,6 +733,63 @@ export class Engine {
     this.meterPrompt = document.createElement('div');
     this.meterPrompt.style.cssText = 'margin-top:2px;font-size:11px;color:#7fe6ff;text-align:right;';
     this.hudMeters.appendChild(this.meterPrompt);
+
+    // KBS_BATCH1_MAIN_V1: Boss Health Bar, Combo Counter, Damage Vignette & Mouse Wheel Zoom
+    if (!this.hudRoot.querySelector('#kbs-boss-bar')) {
+      const bossBox = document.createElement('div');
+      bossBox.id = 'kbs-boss-bar';
+      bossBox.dir = 'rtl';
+      bossBox.style.cssText = 'position:fixed;top:74px;left:50%;transform:translateX(-50%);width:min(440px,78vw);padding:9px 14px 10px;background:rgba(10,14,24,.82);border:1px solid rgba(242,215,159,.55);border-radius:10px;box-shadow:0 8px 26px rgba(0,0,0,.45);font:13px Cairo,Tahoma,sans-serif;color:#f2d79f;pointer-events:none;opacity:0;transition:opacity .25s ease;z-index:14;display:none;';
+      const head = document.createElement('div');
+      head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:700;letter-spacing:.3px;';
+      const bName = document.createElement('span');
+      bName.textContent = '\u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a';
+      const bHpTxt = document.createElement('span');
+      bHpTxt.style.cssText = 'font-size:11px;color:#cbd6e6;font-weight:600;';
+      head.appendChild(bName);
+      head.appendChild(bHpTxt);
+      const track = document.createElement('div');
+      track.style.cssText = 'position:relative;height:11px;background:rgba(255,255,255,.12);border-radius:6px;overflow:hidden;border:1px solid rgba(255,255,255,.14);';
+      const trail = document.createElement('div');
+      trail.style.cssText = 'position:absolute;inset:0;width:100%;background:rgba(242,215,159,.55);transition:width .48s ease-out;';
+      const fill = document.createElement('div');
+      fill.style.cssText = 'position:relative;height:100%;width:100%;background:linear-gradient(90deg,#9c2727,#e05848,#f2c06b);transition:width .10s linear;';
+      track.appendChild(trail);
+      track.appendChild(fill);
+      bossBox.appendChild(head);
+      bossBox.appendChild(track);
+      this.hudRoot.appendChild(bossBox);
+      this.bossBar = { box: bossBox, name: bName, hpText: bHpTxt, trail, fill };
+    }
+
+    if (!this.hudRoot.querySelector('#kbs-combo-badge')) {
+      const cb = document.createElement('div');
+      cb.id = 'kbs-combo-badge';
+      cb.dir = 'rtl';
+      cb.style.cssText = 'position:fixed;bottom:140px;right:18px;padding:5px 12px;border-radius:999px;background:rgba(12,20,34,.82);border:1px solid rgba(127,230,255,.55);color:#8cecff;font:700 13px Cairo,Tahoma,sans-serif;pointer-events:none;opacity:0;transform:scale(.9);transition:opacity .15s ease,transform .15s ease;z-index:13;';
+      this.hudRoot.appendChild(cb);
+      this.comboBadge = cb;
+    }
+
+    if (!this.hudRoot.querySelector('#kbs-damage-vignette')) {
+      const vig = document.createElement('div');
+      vig.id = 'kbs-damage-vignette';
+      vig.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle at center,transparent 54%,rgba(170,22,22,.62) 100%);transition:opacity .12s linear;z-index:9;';
+      this.hudRoot.appendChild(vig);
+      this.damageVignette = vig;
+    }
+
+    this._respawnTimer = 0;
+    this._defeatedBosses = new Set();
+    if (!this._wheelZoomBound) {
+      this._wheelZoomBound = true;
+      window.addEventListener('wheel', (e) => {
+        if (!this.worldReady || this.paused || !this.playerController) return;
+        if (this.quests && this.quests.isActive()) return;
+        if (e.target && e.target.closest && e.target.closest('.hud-modal, .menu-panel, #journal, #world-map, textarea, select')) return;
+        this.playerController.adjustZoom(e.deltaY);
+      }, { passive: true });
+    }
   }
 
   formatInteractLabel(interact) {
@@ -1229,28 +1286,126 @@ export class Engine {
     const p = this.player;
     const enemies = this.ai.enemies;
     if (p.lockOn) {
-      // cycle targets
-      let idx = enemies.indexOf(p.lockTarget);
-      let chosen = null;
-      for (let i = 1; i <= enemies.length; i++) {
-        const e = enemies[(idx + i) % enemies.length];
-        if (e && e.alive && e.position.distanceTo(p.pos) < COMBAT.lockOnRange) { chosen = e; break; }
-      }
-      p.lockTarget = chosen;
-      if (!chosen) p.lockOn = false;
-      else this.showToast(safeT(chosen.nameKey) || t('hud_interact'));
+      p.lockOn = false;
+      p.lockTarget = null;
+      this.showToast('\u062a\u0645 \u0625\u0644\u063a\u0627\u0621 \u0642\u0641\u0644 \u0627\u0644\u0647\u062f\u0641');
       return;
     }
-    let best = null, bestD = COMBAT.lockOnRange;
+    const fx = Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    let best = null, bestScore = Infinity;
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
-      if (!e.alive) continue;
-      const d = e.position.distanceTo(p.pos);
-      if (d < bestD) { bestD = d; best = e; }
+      if (!e || !e.alive || e.dead) continue;
+      const dx = e.position.x - p.pos.x;
+      const dz = e.position.z - p.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > COMBAT.lockOnRange || d < 0.01) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      // Favor enemies in front of the camera + slight priority for bosses
+      const score = d * (1.45 - dot * 0.55) * (e.isBoss ? 0.85 : 1.0);
+      if (score < bestScore) { bestScore = score; best = e; }
     }
     p.lockTarget = best;
     p.lockOn = best !== null;
-    if (best) this.showToast(safeT(best.nameKey) || t('hud_interact'));
+    if (best) {
+      const lbl = (best.nameKey && safeT(best.nameKey)) || (best.isBoss ? '\u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a' : '\u0637\u064a\u0641 \u0627\u0644\u0638\u0644');
+      this.showToast(lbl);
+    }
+  }
+
+  _updateBatch1Combat(dt) {
+    const p = this.player;
+    if (!p) return;
+
+    // 1. Boss Health Bar
+    if (this.bossBar && this.ai && Array.isArray(this.ai.enemies)) {
+      let activeBoss = null;
+      for (let i = 0; i < this.ai.enemies.length; i++) {
+        const e = this.ai.enemies[i];
+        if (!e || !e.isBoss) continue;
+        if (!e.alive || e.dead || e.health <= 0) {
+          if (this._defeatedBosses && !this._defeatedBosses.has(e)) {
+            this._defeatedBosses.add(e);
+            this.showToast('\u062a\u0645 \u062f\u062d\u0631 \u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a!');
+            if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
+          }
+          continue;
+        }
+        const d = e.position.distanceTo(p.pos);
+        if (d < 44 || (e.health < e.maxHealth && d < 75)) {
+          activeBoss = e;
+          break;
+        }
+      }
+      if (activeBoss) {
+        const pct = Math.max(0, Math.min(100, (activeBoss.health / Math.max(1, activeBoss.maxHealth)) * 100));
+        this.bossBar.box.style.display = 'block';
+        this.bossBar.box.style.opacity = '1';
+        this.bossBar.name.textContent = (activeBoss.nameKey && safeT(activeBoss.nameKey)) || '\u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a';
+        this.bossBar.hpText.textContent = `${Math.ceil(activeBoss.health)} / ${Math.round(activeBoss.maxHealth)}`;
+        this.bossBar.fill.style.width = pct.toFixed(1) + '%';
+        this.bossBar.trail.style.width = pct.toFixed(1) + '%';
+      } else {
+        this.bossBar.box.style.opacity = '0';
+        this.bossBar.box.style.display = 'none';
+      }
+    }
+
+    // 2. Combo Counter Badge
+    if (this.comboBadge && this.combat && typeof this.combat.getCombo === 'function') {
+      const c = this.combat.getCombo();
+      if (c && c.count >= 2 && c.timer > 0) {
+        this.comboBadge.textContent = `\u0633\u0644\u0633\u0644\u0629 \u0627\u0644\u0636\u0631\u0628\u0627\u062a \u00d7${c.count}`;
+        this.comboBadge.style.opacity = '1';
+        this.comboBadge.style.transform = 'scale(1)';
+      } else {
+        this.comboBadge.style.opacity = '0';
+        this.comboBadge.style.transform = 'scale(.9)';
+      }
+    }
+
+    // 3. Damage Vignette (hit flash + low-health pulse)
+    if (this.damageVignette) {
+      const hpRatio = p.health / Math.max(1, p.maxHealth);
+      const hurtAlpha = p.hurtTimer > 0 ? Math.min(1, p.hurtTimer * 3.4) * 0.85 : 0;
+      const lowAlpha = hpRatio < 0.30 && hpRatio > 0
+        ? (0.28 + Math.sin(this.simTime * 5.2) * 0.14) * ((0.30 - hpRatio) / 0.30 + 0.35)
+        : 0;
+      this.damageVignette.style.opacity = Math.min(0.95, Math.max(hurtAlpha, lowAlpha)).toFixed(2);
+    }
+
+    // 4. Graceful Player Death -> Respawn at nearest campfire
+    if (p.health <= 0) {
+      if (this._respawnTimer <= 0) {
+        this._respawnTimer = 1.5;
+        p.lockOn = false;
+        p.lockTarget = null;
+        this.showToast('\u0633\u0642\u0637 \u0646\u0627\u062f\u0631 \u2014 \u0627\u0644\u0639\u0648\u062f\u0629 \u0644\u0623\u0642\u0631\u0628 \u0646\u0627\u0631 \u0645\u062e\u064a\u0651\u0645...');
+      } else {
+        this._respawnTimer -= dt;
+        if (this._respawnTimer <= 0) {
+          let rx = -1180, rz = -350, bestD2 = Infinity;
+          const camps = this.architecture && Array.isArray(this.architecture.campfires) ? this.architecture.campfires : [];
+          for (let i = 0; i < camps.length; i++) {
+            const c = camps[i];
+            const cx = c && c.position ? c.position.x : (c ? c.x : NaN);
+            const cz = c && c.position ? c.position.z : (c ? c.z : NaN);
+            if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+            const d2 = (cx - p.pos.x) * (cx - p.pos.x) + (cz - p.pos.z) * (cz - p.pos.z);
+            if (d2 < bestD2) { bestD2 = d2; rx = cx + 3.2; rz = cz + 3.2; }
+          }
+          p.health = p.maxHealth;
+          p.stamina = p.maxStamina;
+          p.focus = p.maxFocus;
+          this.playerController.teleportTo(rx, rz, p.yaw);
+          p.invulnTimer = 2.2;
+          if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
+            this.ai.warpCompanionsTo(rx, rz, p.yaw);
+          }
+          this.showToast('\u0639\u062f\u062a \u0625\u0644\u0649 \u0646\u0627\u0631 \u0627\u0644\u0645\u062e\u064a\u0651\u0645 \u0628\u0643\u0627\u0645\u0644 \u0642\u0648\u0627\u0643');
+        }
+      }
+    }
   }
 
   fixedUpdate(dt) {
@@ -1443,7 +1598,7 @@ export class Engine {
     this.terrain.update(frameDt, this.camera, this.player.pos, this.architecture.state.subRealm);
     this.architecture.update(frameDt, this.shared.uTime.value);
     if (this.combatFeedback) {
-      this.combatFeedback.update(frameDt, this.ai ? this.ai.enemies : null);
+      this.combatFeedback.update(frameDt, this.ai ? this.ai.enemies : null, this.player); this._updateBatch1Combat(frameDt);
     }
     if (this.wayfinding) {
       this.wayfinding.update(frameDt, this.player, this.player.yaw, this.shared.uTime.value);

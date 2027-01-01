@@ -73,6 +73,80 @@ export function createCombatFeedback({ scene, camera }) {
     });
   }
 
+  // KBS_BATCH1_FEEDBACK_V1: Pooled telegraph warning rings + 3D Lock-On reticle
+  const MAX_TELE_RINGS = 8;
+  const teleRingGeo = new THREE.RingGeometry(0.88, 1.18, 28);
+  const teleRings = [];
+  for (let i = 0; i < MAX_TELE_RINGS; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xff5a36, transparent: true, opacity: 0,
+      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+    });
+    const mesh = new THREE.Mesh(teleRingGeo, mat);
+    mesh.rotation.x = -Math.PI * 0.5;
+    mesh.visible = false;
+    mesh.renderOrder = 22;
+    root.add(mesh);
+    teleRings.push({ mesh, mat });
+  }
+
+  const lockReticle = new THREE.Group();
+  const lockOuterGeo = new THREE.RingGeometry(0.30, 0.39, 4);
+  const lockInnerGeo = new THREE.RingGeometry(0.11, 0.17, 16);
+  const lockOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xf2d79f, transparent: true, opacity: 0.92,
+    side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false
+  });
+  const lockInnerMat = new THREE.MeshBasicMaterial({
+    color: 0x7fe6ff, transparent: true, opacity: 0.95,
+    side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false
+  });
+  const lockOuter = new THREE.Mesh(lockOuterGeo, lockOuterMat);
+  const lockInner = new THREE.Mesh(lockInnerGeo, lockInnerMat);
+  lockOuter.renderOrder = 24;
+  lockInner.renderOrder = 24;
+  lockReticle.add(lockOuter, lockInner);
+  lockReticle.visible = false;
+  root.add(lockReticle);
+  let reticleSpin = 0;
+
+  function updateTelegraphsAndLock(dt, enemies, player) {
+    let used = 0;
+    if (enemies) {
+      for (let i = 0; i < enemies.length && used < MAX_TELE_RINGS; i++) {
+        const e = enemies[i];
+        if (!e || !e.alive || e.dead || e.state !== 'telegraph') continue;
+        const ep = e.position || e.pos;
+        if (!ep) continue;
+        const slot = teleRings[used++];
+        const dur = Math.max(e.telegraphDuration || 0.55, 0.05);
+        const prog = clamp(1 - (e.stateTimer || 0) / dur, 0, 1);
+        const baseScale = e.isBoss ? 1.85 : 1.15;
+        slot.mesh.visible = true;
+        slot.mesh.position.set(ep.x, ep.y + 0.14, ep.z);
+        slot.mesh.scale.setScalar(baseScale * (1.28 - prog * 0.42));
+        slot.mat.color.setHex(prog > 0.68 ? 0xff2e2e : 0xffaa3b);
+        slot.mat.opacity = 0.45 + prog * 0.50;
+      }
+    }
+    for (let i = used; i < MAX_TELE_RINGS; i++) teleRings[i].mesh.visible = false;
+
+    const lt = player && player.lockOn ? player.lockTarget : null;
+    const ltp = lt && lt.alive && !lt.dead ? (lt.position || lt.pos) : null;
+    if (ltp) {
+      reticleSpin += dt * 2.4;
+      lockReticle.visible = true;
+      lockReticle.position.set(ltp.x, ltp.y + (lt.isBoss ? 1.85 : 1.32), ltp.z);
+      lockReticle.quaternion.copy(camera.quaternion);
+      lockOuter.rotation.z = reticleSpin;
+      const pulse = 1.0 + Math.sin(reticleSpin * 2.5) * 0.09;
+      lockOuter.scale.setScalar(pulse * (lt.isBoss ? 1.25 : 1.0));
+      lockInner.scale.setScalar(lt.isBoss ? 1.2 : 1.0);
+    } else {
+      lockReticle.visible = false;
+    }
+  }
+
   let numberCursor = 0;
   const unassigned = [];
 
@@ -152,9 +226,11 @@ export function createCombatFeedback({ scene, camera }) {
     }
   }
 
-  function update(dt, enemies) {
+  function update(dt, enemies, player = null) {
+    const safeDt = clamp(dt || 0, 0, 0.1);
     updateBars(enemies);
-    updateNumbers(clamp(dt || 0, 0, 0.1));
+    updateNumbers(safeDt);
+    updateTelegraphsAndLock(safeDt, enemies, player);
   }
 
   // kind: 'light' | 'heavy' | 'finisher'
@@ -205,6 +281,12 @@ export function createCombatFeedback({ scene, camera }) {
     bgMat.dispose();
     fillMat.dispose();
     bossFillMat.dispose();
+    teleRingGeo.dispose();
+    for (let i = 0; i < teleRings.length; i++) teleRings[i].mat.dispose();
+    lockOuterGeo.dispose();
+    lockInnerGeo.dispose();
+    lockOuterMat.dispose();
+    lockInnerMat.dispose();
     for (let i = 0; i < numbers.length; i++) {
       numbers[i].texture.dispose();
       numbers[i].material.dispose();
