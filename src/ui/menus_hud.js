@@ -211,18 +211,32 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         },
         echoCount: engine.architecture && engine.architecture.state ? Object.values(engine.architecture.state.sixthWorldClues).filter(Boolean).length : 0
       };
-      // store discovered/sixth clue/keys minimally
+      // KBS_ARCH_SAVE_V1: Full architecture puzzle/clue/key persistence + legacy data.world fallback
       if (engine.architecture && engine.architecture.state) {
         const s = engine.architecture.state;
+        if (typeof engine.architecture.getSaveData === 'function') {
+          data.architecture = engine.architecture.getSaveData();
+        }
         data.world = {
           bellRung: !!s.bellRung,
+          finaleCompleted: !!s.finaleCompleted,
           gateKeys: { ...s.gateKeys },
           sixthWorldClues: { ...s.sixthWorldClues },
           puzzles: {
             fiveEyed: { ...s.puzzles.fiveEyed, rings: s.puzzles.fiveEyed.rings.slice() },
             solarPrism: { ...s.puzzles.solarPrism, mirrors: s.puzzles.solarPrism.mirrors.slice() },
+            acousticChimes: { ...s.puzzles.acousticChimes, sequence: s.puzzles.acousticChimes.sequence.slice() },
             phaseTide: { ...s.puzzles.phaseTide }
           }
+        };
+        if (data.architecture && data.architecture.puzzles && data.architecture.puzzles.phaseTide) {
+          data.world.puzzles.phaseTide = data.architecture.puzzles.phaseTide;
+        }
+      }
+      if (engine.ai) {
+        data.companions = {
+          rayan: engine.ai.isRayanActive !== undefined ? !!engine.ai.isRayanActive : false,
+          lian: engine.ai.isLianActive !== undefined ? !!engine.ai.isLianActive : false
         };
       }
       localStorage.setItem(SAVE_KEY, JSON.stringify(data));
@@ -251,6 +265,38 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         if (!data.audio.muted && audio.isMuted()) audio.toggleMute();
       }
       if (data.quest) quests.applySaveData(data.quest);
+      // Restore architecture puzzles/clues/keys first so shard passives scale before clamping HP/Focus.
+      const archSave = data.architecture || data.world || null;
+      if (engine.architecture) {
+        if (typeof engine.architecture.applySaveData === 'function') {
+          if (archSave) engine.architecture.applySaveData(archSave);
+          else if (typeof engine.architecture.resetWorldState === 'function') {
+            engine.architecture.resetWorldState({ resetGateKeys: false });
+          } else {
+            engine.architecture.applySaveData(null);
+          }
+        } else if (archSave && engine.architecture.state) {
+          const s = engine.architecture.state;
+          if (typeof archSave.bellRung === 'boolean') s.bellRung = archSave.bellRung;
+          if (archSave.gateKeys) Object.assign(s.gateKeys, archSave.gateKeys);
+          if (archSave.sixthWorldClues) Object.assign(s.sixthWorldClues, archSave.sixthWorldClues);
+          if (archSave.puzzles && archSave.puzzles.fiveEyed) {
+            s.puzzles.fiveEyed.solved = !!archSave.puzzles.fiveEyed.solved;
+            if (Array.isArray(archSave.puzzles.fiveEyed.rings)) s.puzzles.fiveEyed.rings = archSave.puzzles.fiveEyed.rings.slice(0, 3);
+          }
+          if (archSave.puzzles && archSave.puzzles.solarPrism) {
+            s.puzzles.solarPrism.solved = !!archSave.puzzles.solarPrism.solved;
+            if (Array.isArray(archSave.puzzles.solarPrism.mirrors)) s.puzzles.solarPrism.mirrors = archSave.puzzles.solarPrism.mirrors.slice(0, 3);
+          }
+          if (archSave.puzzles && archSave.puzzles.phaseTide) Object.assign(s.puzzles.phaseTide, archSave.puzzles.phaseTide);
+        }
+      }
+      engine.finaleCompleted = !!(engine.architecture && engine.architecture.state && engine.architecture.state.finaleCompleted);
+      engine._finaleTimer = 0;
+      engine._finaleClock = 0;
+      if (engine.chromaticPulse) engine.chromaticPulse.value = 0;
+      engine.echoCooldown = 0;
+      if (typeof engine.applyShardPassives === 'function') engine.applyShardPassives();
       if (data.player && Number.isFinite(data.player.x)) {
         engine.player.pos.set(data.player.x, (data.player.y || 0) + 1.62, data.player.z);
         engine.player.feetY = data.player.y || 0;
@@ -262,22 +308,16 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         if (Number.isFinite(data.player.focus)) engine.player.focus = clamp(data.player.focus, 0, engine.player.maxFocus);
         engine.playerController.updateCamera(0.016, engine.camera, engine.terrain);
       }
-      if (data.world && engine.architecture && engine.architecture.state) {
-        const s = engine.architecture.state;
-        const w = data.world;
-        if (typeof w.bellRung === 'boolean') s.bellRung = w.bellRung;
-        if (w.gateKeys) Object.assign(s.gateKeys, w.gateKeys);
-        if (w.sixthWorldClues) Object.assign(s.sixthWorldClues, w.sixthWorldClues);
-        if (w.puzzles && w.puzzles.fiveEyed) {
-          s.puzzles.fiveEyed.solved = !!w.puzzles.fiveEyed.solved;
-          if (Array.isArray(w.puzzles.fiveEyed.rings)) s.puzzles.fiveEyed.rings = w.puzzles.fiveEyed.rings.slice(0,3);
+      if (engine.ai) {
+        if (typeof engine.ai.resetCompanionCooldowns === 'function') engine.ai.resetCompanionCooldowns();
+        if (data.companions && typeof engine.ai.setCompanionsActive === 'function') {
+          engine.ai.setCompanionsActive(!!data.companions.rayan, !!data.companions.lian);
         }
-        if (w.puzzles && w.puzzles.solarPrism) {
-          s.puzzles.solarPrism.solved = !!w.puzzles.solarPrism.solved;
-          if (Array.isArray(w.puzzles.solarPrism.mirrors)) s.puzzles.solarPrism.mirrors = w.puzzles.solarPrism.mirrors.slice(0,3);
+        if (data.player && typeof engine.ai.warpCompanionsTo === 'function') {
+          engine.ai.warpCompanionsTo(engine.player.pos.x, engine.player.pos.z, engine.player.yaw);
         }
-        if (w.puzzles && w.puzzles.phaseTide) Object.assign(s.puzzles.phaseTide, w.puzzles.phaseTide);
       }
+      if (engine.wayfinding && typeof engine.wayfinding.ping === 'function') engine.wayfinding.ping();
       if (show) showToast(t('save_loaded'));
       return true;
     } catch (err) {
@@ -303,13 +343,17 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     state.mode = mode;
     titleOverlay.classList.toggle('show', mode === 'title');
     modalOverlay.classList.toggle('show', mode === 'pause' || mode === 'settings' ||
-      mode === 'journal' || mode === 'map' || mode === 'controls');
+      mode === 'journal' || mode === 'map' || mode === 'controls' ||
+      mode === 'inventory' || mode === 'skills' || mode === 'finale');
     engine.setPaused(mode !== 'playing');
     if (mode === 'pause') renderPause();
     if (mode === 'settings') renderSettings();
     if (mode === 'journal') renderJournal();
     if (mode === 'map') renderMap();
     if (mode === 'controls') renderControls(state.compactControls);
+    if (mode === 'inventory') renderInventory();
+    if (mode === 'skills') renderSkills();
+    if (mode === 'finale') renderFinale();
     // pointer lock release on menus
     if (mode !== 'playing' && document.pointerLockElement) {
       try { document.exitPointerLock(); } catch (_) {}
@@ -326,6 +370,27 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
 
   function startNewGame() {
     quests.reset();
+    // KBS_ARCH_SAVE_V1: Reset world puzzle/clue/key visuals and state cleanly.
+    if (engine.architecture && typeof engine.architecture.resetWorldState === 'function') {
+      engine.architecture.resetWorldState({ resetGateKeys: true });
+    } else if (engine.architecture && engine.architecture.state) {
+      const s = engine.architecture.state;
+      s.bellRung = false;
+      s.gateKeys.first = s.gateKeys.second = s.gateKeys.third = s.gateKeys.fourth = false;
+      for (const k of Object.keys(s.sixthWorldClues)) s.sixthWorldClues[k] = false;
+      s.puzzles.fiveEyed.solved = false; s.puzzles.fiveEyed.rings = [0,0,0];
+      s.puzzles.solarPrism.solved = false; s.puzzles.solarPrism.mirrors = [0,0,0];
+      s.puzzles.acousticChimes.solved = false; s.puzzles.acousticChimes.sequence = [];
+      s.puzzles.phaseTide.presentWeight = 0; s.puzzles.phaseTide.memoryWeight = 0; s.puzzles.phaseTide.solved = false;
+      if (engine.architecture.clues) for (const c of engine.architecture.clues) { c.collected = false; if (c.mesh) c.mesh.visible = true; if (c.cone) c.cone.visible = true; }
+    }
+    engine.finaleCompleted = false;
+    engine._finaleTimer = 0;
+    engine._finaleClock = 0;
+    if (engine.chromaticPulse) engine.chromaticPulse.value = 0;
+    engine.echoCooldown = 0;
+    // Recompute base maxima (0 shards / 0 trust) before restoring full resources.
+    if (typeof engine.applyShardPassives === 'function') engine.applyShardPassives();
     // reset player to Ash Village
     engine.player.health = engine.player.maxHealth;
     engine.player.stamina = engine.player.maxStamina;
@@ -335,18 +400,12 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     engine.player.pitch = 0.16;
     engine.playerController.snapToTerrain(-1180, -350);
     engine.applyPreset(state.preset);
-    // reset world puzzle state
-    if (engine.architecture && engine.architecture.state) {
-      const s = engine.architecture.state;
-      s.bellRung = false;
-      s.gateKeys.first = s.gateKeys.second = s.gateKeys.third = s.gateKeys.fourth = false;
-      for (const k of Object.keys(s.sixthWorldClues)) s.sixthWorldClues[k] = false;
-      s.puzzles.fiveEyed.solved = false; s.puzzles.fiveEyed.rings = [0,0,0];
-      s.puzzles.solarPrism.solved = false; s.puzzles.solarPrism.mirrors = [0,0,0];
-      s.puzzles.phaseTide.presentWeight = 0; s.puzzles.phaseTide.memoryWeight = 0; s.puzzles.phaseTide.solved = false;
-      // re-show clues
-      if (engine.architecture.clues) for (const c of engine.architecture.clues) { c.collected = false; if (c.mesh) c.mesh.visible = true; }
+    if (engine.ai) {
+      if (typeof engine.ai.resetCompanionCooldowns === 'function') engine.ai.resetCompanionCooldowns();
+      if (typeof engine.ai.setCompanionsActive === 'function') engine.ai.setCompanionsActive(false, false);
+      if (typeof engine.ai.warpCompanionsTo === 'function') engine.ai.warpCompanionsTo(engine.player.pos.x, engine.player.pos.z, engine.player.yaw);
     }
+    if (engine.wayfinding && typeof engine.wayfinding.ping === 'function') engine.wayfinding.ping();
     saveGame(false);
     resumePlay();
   }
@@ -483,6 +542,273 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       </div>`;
     modalCard.querySelector('#journal-resume').onclick = () => { audio.playUi(); resumePlay(); };
     modalCard.querySelector('#journal-back').onclick = () => { audio.playUi(); setMode('pause'); };
+  }
+
+  function matchesBinding(action, code) {
+    const codes = KEYBINDINGS[action];
+    if (!codes || !code) return false;
+    for (let i = 0; i < codes.length; i++) {
+      if (codes[i] === code) return true;
+    }
+    return false;
+  }
+
+  function primaryKeyLabel(action, fallbackCode) {
+    const codes = KEYBINDINGS[action];
+    const code = (codes && codes.length) ? codes[0] : fallbackCode;
+    return code ? keyLabel(code) : '';
+  }
+
+  // KBS_INVENTORY_SKILLS_UI_V1: [I] Inventory & Relics modal
+  function renderInventory() {
+    const archState = engine && engine.architecture && engine.architecture.state ? engine.architecture.state : null;
+    const clues = (archState && archState.sixthWorldClues) || {};
+    const gateKeys = (archState && archState.gateKeys) || {};
+    const j = quests.getJournalData();
+
+    const shardDefs = [
+      { key: 'elora',   name: 'إيلورا',    descKey: 'kingdom_elora_desc' },
+      { key: 'varion',  name: 'فاريون',    descKey: 'kingdom_varion_desc' },
+      { key: 'zahir',   name: 'زاهير',     descKey: 'kingdom_zahir_desc' },
+      { key: 'miravel', name: 'ميرافيل',   descKey: 'kingdom_miravel_desc' },
+      { key: 'arcadia', name: 'أركاديا',   descKey: 'kingdom_arcadia_desc' }
+    ];
+    let shardCount = 0;
+    const shardsHtml = shardDefs.map((s) => {
+      const ok = Boolean(clues[s.key]);
+      if (ok) shardCount++;
+      return `<div style="padding:9px 11px;margin:6px 0;border-radius:10px;border:1px solid ${ok ? 'rgba(127,230,168,.45)' : 'rgba(217,178,106,.2)'};background:${ok ? 'rgba(35,80,58,.28)' : 'rgba(255,255,255,.025)'};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <strong style="color:${ok ? '#9cf5be' : '#f2d79f'};font-size:15px;">${ok ? '✓' : '○'} شظية ${s.name}</strong>
+          <span class="kbs-muted" style="font-size:11px;">${ok ? 'محفوظة في الحقيبة' : 'لم تُجمع بعد'}</span>
+        </div>
+        <div class="kbs-muted" style="font-size:12px;line-height:1.75;margin-top:3px;">${t(s.descKey)}</div>
+      </div>`;
+    }).join('');
+
+    const useCodes = (KEYBINDINGS.useGadget || []).filter((c) => c.indexOf('Mouse') !== 0);
+    const useKey = keyLabel(useCodes[0] || (KEYBINDINGS.useGadget && KEYBINDINGS.useGadget[0]) || 'KeyG');
+    const gadgets = (engine.combat && engine.combat.GADGETS) ? engine.combat.GADGETS : [];
+    const equippedSlot = engine.combat && engine.combat.state ? engine.combat.state.equipped : 0;
+    const equippedObj = engine.combat && typeof engine.combat.getEquipped === 'function' ? engine.combat.getEquipped() : null;
+    let gadgetsHtml = '';
+    for (let i = 0; i < 4; i++) {
+      const g = gadgets[i] || { slot: i, nameKey: 'gadget_' + (i + 1) + '_name', descKey: 'gadget_' + (i + 1) + '_desc' };
+      const selKey = primaryKeyLabel('gadget' + (i + 1), 'Digit' + (i + 1));
+      const isEq = (equippedObj && equippedObj.id === g.id) || equippedSlot === g.slot;
+      gadgetsHtml += `<div style="padding:9px 11px;margin:6px 0;border-radius:10px;border:1px solid ${isEq ? 'rgba(127,230,255,.6)' : 'rgba(217,178,106,.22)'};background:${isEq ? 'rgba(28,72,96,.34)' : 'rgba(255,255,255,.03)'};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="color:${isEq ? '#8cecff' : '#f2d79f'};font-size:14px;">[${selKey}] ${t(g.nameKey)}</strong>
+          <span style="font-size:11px;color:#9fdcff;direction:rtl;">اختيار [${selKey}] · استخدام [${useKey}] ${isEq ? '· <strong style="color:#9cf5be;">مجهّز</strong>' : ''}</span>
+        </div>
+        <div class="kbs-muted" style="font-size:12px;line-height:1.75;margin-top:3px;">${t(g.descKey)}</div>
+      </div>`;
+    }
+    gadgetsHtml += `<div class="kbs-muted" style="font-size:12px;margin-top:8px;line-height:1.9;">
+      ${t('item_elixir')}: [${primaryKeyLabel('heal', 'KeyR')}] (+30 حياة) · ${t('item_tonic')}: [${primaryKeyLabel('focusTonic', 'KeyT')}] (+35 تركيز) · ${t('weapon_twilight_blade')}: نصلك الأساسي للهجوم الخفيف والثقيل.
+    </div>`;
+
+    const keyDefs = [
+      { k: 'first',   label: 'مفتاح البوابة الأولى — إيلورا' },
+      { k: 'second',  label: 'مفتاح البوابة الثانية — فاريون' },
+      { k: 'third',   label: 'مفتاح البوابة الثالثة — زاهير' },
+      { k: 'fourth',  label: 'مفتاح البوابة الرابعة — ميرافيل' }
+    ];
+    const keysHtml = keyDefs.map((kd) => {
+      const ok = Boolean(gateKeys[kd.k]);
+      return `<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;margin:3px;border:1px solid ${ok ? 'rgba(242,215,159,.6)' : 'rgba(255,255,255,.16)'};background:${ok ? 'rgba(95,72,28,.35)' : 'rgba(255,255,255,.03)'};color:${ok ? '#f2d79f' : '#8e9bb0'};">${ok ? '✓' : '○'} ${kd.label}</span>`;
+    }).join('') + `<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;margin:3px;border:1px solid ${shardCount >= 5 ? 'rgba(127,230,255,.65)' : 'rgba(255,255,255,.16)'};color:${shardCount >= 5 ? '#8cecff' : '#8e9bb0'};">${shardCount >= 5 ? '✦ البوابة الخامسة جاهزة للعبور' : '○ البوابة الخامسة: ' + shardCount + ' / 5 شظايا'}</span>`;
+
+    const echoesHtml = j.echoes && j.echoes.length
+      ? j.echoes.map((e) => {
+          const title = e.title || (e.titleKey ? t(e.titleKey) : t('journal_codex'));
+          const note = e.note || (e.noteKey ? t(e.noteKey) : '');
+          return `<li style="margin-bottom:4px;"><strong style="color:#cbeeff;">${title}</strong>${note ? `<div class="kbs-muted" style="font-size:12px;">${note}</div>` : ''}</li>`;
+        }).join('')
+      : `<li class="kbs-muted">${t('journal_no_echoes')}</li>`;
+
+    modalCard.innerHTML = `
+      <div style="max-height:74vh;overflow-y:auto;padding-left:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
+          <div class="kbs-title" style="font-size:26px;margin:0;">الحقيبة والآثار</div>
+          <div class="kbs-muted" style="font-size:12px;">[${primaryKeyLabel('inventory', 'KeyI')}] للإغلاق · [Esc] للعودة</div>
+        </div>
+        <div style="margin-top:12px;"><strong style="color:#8cecff;">شظايا العالم السادس: ${shardCount} / 5</strong>${shardsHtml}</div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">الأدوات والعتاد (1–4)</strong>${gadgetsHtml}</div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">مفاتيح البوابات</strong><div style="margin-top:6px;">${keysHtml}</div></div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">الأصداء والمخطوطات المجمّعة (${j.echoes ? j.echoes.length : 0})</strong><ul class="kbs-list" style="margin-top:4px;">${echoesHtml}</ul></div>
+      </div>
+      <div style="margin-top:14px;">
+        <button class="kbs-btn" id="ui-resume">عودة للعب</button>
+      </div>`;
+    modalCard.querySelector('#ui-resume').onclick = () => { audio.playUi(); resumePlay(); };
+  }
+
+  // KBS_INVENTORY_SKILLS_UI_V1: [K] Skills & Shard Passives modal
+  function renderSkills() {
+    if (typeof engine.applyShardPassives === 'function') engine.applyShardPassives();
+    const snap = typeof engine.getAbilitySnapshot === 'function' ? engine.getAbilitySnapshot() : null;
+    const j = quests.getJournalData();
+    const archState = engine && engine.architecture && engine.architecture.state ? engine.architecture.state : null;
+    const clues = (archState && archState.sixthWorldClues) || {};
+
+    const shards = snap ? snap.shards : 0;
+    const maxHealth = snap ? snap.maxHealth : (engine.player ? engine.player.maxHealth : 100);
+    const maxFocus = snap ? snap.maxFocus : (engine.player ? engine.player.maxFocus : 100);
+    const staminaMult = snap ? snap.staminaRegenMult : 1;
+    const parryWin = snap ? snap.parryWindow : 0.22;
+    const baseParryWin = snap ? snap.baseParryWindow : 0.22;
+    const burstDmg = snap ? snap.burstDamage : 65;
+    const baseBurstDmg = snap ? snap.baseBurstDamage : 65;
+    const burstRadius = snap ? snap.burstRadius : 14;
+    const burstCost = snap ? snap.burstFocusCost : 45;
+    const echoCost = snap ? snap.echoFocusCost : 20;
+    const baseEchoCost = snap ? snap.baseEchoFocusCost : 20;
+    const echoCd = snap ? snap.echoCooldown : 9;
+    const baseEchoCd = snap ? snap.baseEchoCooldown : 9;
+    const echoRadius = snap ? snap.echoRadius : 45;
+    const trustRayan = snap ? snap.trust.rayan : Number((j.trust && j.trust.rayan) || 0);
+    const trustLian = snap ? snap.trust.lian : Number((j.trust && j.trust.lian) || 0);
+    const comp = snap && snap.companion ? snap.companion : null;
+
+    const cardStyle = 'padding:10px 12px;margin:7px 0;border-radius:10px;border:1px solid rgba(127,230,255,.26);background:rgba(127,230,255,.05);';
+
+    const shardPassiveDefs = [
+      { key: 'elora',   name: 'شظية إيلورا' },
+      { key: 'varion',  name: 'شظية فاريون' },
+      { key: 'zahir',   name: 'شظية زاهير' },
+      { key: 'miravel', name: 'شظية ميرافيل' },
+      { key: 'arcadia', name: 'شظية أركاديا' }
+    ];
+    const passiveRows = shardPassiveDefs.map((sp) => {
+      const on = Boolean(clues[sp.key]);
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 10px;margin:4px 0;border-radius:8px;background:${on ? 'rgba(40,95,65,.25)' : 'rgba(255,255,255,.02)'};border:1px solid ${on ? 'rgba(127,230,168,.35)' : 'rgba(255,255,255,.08)'};">
+        <span style="font-size:13px;color:${on ? '#9cf5be' : '#a8b5c7'};">${on ? '✓' : '○'} ${sp.name}</span>
+        <span style="font-size:12px;color:${on ? '#f2d79f' : '#7f8b9c'};">+8 حياة · +5% تجدد لياقة · +5 تركيز (${on ? 'مفعّلة' : 'خاملة'})</span>
+      </div>`;
+    }).join('');
+
+    modalCard.innerHTML = `
+      <div style="max-height:74vh;overflow-y:auto;padding-left:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
+          <div class="kbs-title" style="font-size:26px;margin:0;">المهارات والقدرات</div>
+          <div class="kbs-muted" style="font-size:12px;">[${primaryKeyLabel('skills', 'KeyK')}] للإغلاق · الشظايا: ${shards} / 5 · ثقة ريان: ${trustRayan} · ثقة ليان: ${trustLian}</div>
+        </div>
+
+        <div style="margin-top:12px;"><strong style="color:#f2d79f;">قدرات نادر الفعّالة</strong>
+          <div style="${cardStyle}">
+            <div style="display:flex;justify-content:space-between;"><strong style="color:#8cecff;">نبض الذاكرة (الانفجار الذاكراتي)</strong><span class="kbs-muted" style="font-size:12px;">المفتاح [${primaryKeyLabel('memoryBurst', 'KeyE')}]</span></div>
+            <div style="font-size:13px;margin-top:4px;">الضرر: <strong style="color:#f2d79f;">${Math.round(burstDmg)}</strong> <span class="kbs-muted">(الأساسي ${Math.round(baseBurstDmg)})</span> · نصف القطر: ${burstRadius}م · كلفة التركيز: ${burstCost}</div>
+            <div class="kbs-muted" style="font-size:11px;margin-top:3px;">يتعزّز مع الشظايا (+6% ضرر لكل شظية) وثقة ليان (+2 ضرر لكل نقطة ثقة).</div>
+          </div>
+          <div style="${cardStyle}">
+            <div style="display:flex;justify-content:space-between;"><strong style="color:#8cecff;">الصدّ المتقن</strong><span class="kbs-muted" style="font-size:12px;">المفتاح [${primaryKeyLabel('parry', 'KeyQ')}]</span></div>
+            <div style="font-size:13px;margin-top:4px;">نافذة الصدّ: <strong style="color:#f2d79f;">${parryWin.toFixed(3)} ث</strong> <span class="kbs-muted">(الأساسية ${baseParryWin.toFixed(2)} ث)</span></div>
+            <div class="kbs-muted" style="font-size:11px;margin-top:3px;">تتوسّع بإشعاع الشظايا (+6% لكل شظية) وثقة ريان (+3% لكل نقطة ثقة).</div>
+          </div>
+          <div style="${cardStyle}">
+            <div style="display:flex;justify-content:space-between;"><strong style="color:#8cecff;">بصيرة الأثر</strong><span class="kbs-muted" style="font-size:12px;">المفتاح [${primaryKeyLabel('echoVision', 'KeyV')}]</span></div>
+            <div style="font-size:13px;margin-top:4px;">نصف القطر: ${echoRadius}م · كلفة التركيز: <strong style="color:#f2d79f;">${echoCost.toFixed(1)}</strong> <span class="kbs-muted">(${baseEchoCost})</span> · التهدئة: <strong style="color:#f2d79f;">${echoCd.toFixed(2)} ث</strong> <span class="kbs-muted">(${baseEchoCd.toFixed(1)} ث)</span></div>
+            <div class="kbs-muted" style="font-size:11px;margin-top:3px;">تنخفض كلفة التركيز وتهدئة البصيرة كلما جمعت الشظايا وقويت ثقة ليان.</div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">إسناد الرفاق في القتال</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:7px;">
+            <div style="flex:1 1 260px;padding:9px 11px;border-radius:10px;border:1px solid rgba(127,230,255,.24);background:rgba(255,255,255,.03);font-size:12px;line-height:1.85;">
+              <strong style="color:#cbeeff;">ريان — قذيفة الرنين السماوية</strong> (${comp && comp.rayanActive ? '<span style="color:#9cf5be;">نشط</span>' : '<span class="kbs-muted">غير نشط</span>'})<br>
+              <span class="kbs-muted">في القتال ضمن ${comp ? comp.rayanRange : 16}م: كرة ضوء كل ${comp ? comp.rayanCooldownMax : 12} ث تُلحق ${comp ? comp.rayanDamage : 14} ضرراً وتُربك العدو 1.8 ث.</span>
+            </div>
+            <div style="flex:1 1 260px;padding:9px 11px;border-radius:10px;border:1px solid rgba(242,215,159,.24);background:rgba(255,255,255,.03);font-size:12px;line-height:1.85;">
+              <strong style="color:#f2d79f;">ليان — نور الذاكرة</strong> (${comp && comp.lianActive ? '<span style="color:#9cf5be;">نشطة</span>' : '<span class="kbs-muted">غير نشطة</span>'})<br>
+              <span class="kbs-muted">عند انخفاض حياة نادر دون 35% وقرب الأعداء (18م): تستعيد ${Math.round((comp ? comp.lianHealRatio : 0.28) * 100)}% من الحياة القصوى (تهدئة ${comp ? comp.lianCooldownMax : 22} ث).</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">القدرات السلبية للشظايا (تلقائية وغير قابلة للتكرار)</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:7px;margin:8px 0;">
+            <span style="padding:5px 11px;border-radius:8px;background:rgba(127,230,168,.1);border:1px solid rgba(127,230,168,.3);font-size:12px;color:#9cf5be;">+${8 * shards} حياة قصوى (المجموع: ${maxHealth})</span>
+            <span style="padding:5px 11px;border-radius:8px;background:rgba(127,230,168,.1);border:1px solid rgba(127,230,168,.3);font-size:12px;color:#9cf5be;">+${5 * shards}% تجدد اللياقة (المجموع: ${Math.round(staminaMult * 100)}%)</span>
+            <span style="padding:5px 11px;border-radius:8px;background:rgba(127,230,168,.1);border:1px solid rgba(127,230,168,.3);font-size:12px;color:#9cf5be;">+${5 * shards} تركيز أقصى (المجموع: ${maxFocus})</span>
+          </div>
+          ${passiveRows}
+          <div class="kbs-muted" style="font-size:11px;margin-top:6px;">تُحسب السلبيات من مجموع الشظايا الحالي في كل مرة، لذا لا تتراكم مرتين بعد الحفظ وإعادة التحميل.</div>
+        </div>
+      </div>
+      <div style="margin-top:14px;">
+        <button class="kbs-btn" id="ui-resume">عودة للعب</button>
+      </div>`;
+    modalCard.querySelector('#ui-resume').onclick = () => { audio.playUi(); resumePlay(); };
+  }
+
+  // KBS_FINALE_MODAL_V1: Fifth Gate / 5-shard Finale celebration & epilogue
+  function renderFinale() {
+    const j = quests.getJournalData();
+    const archState = engine && engine.architecture && engine.architecture.state ? engine.architecture.state : null;
+    const clues = (archState && archState.sixthWorldClues) || {};
+    const puzzles = (archState && archState.puzzles) || {};
+    let shardCount = 0;
+    if (clues.elora) shardCount++;
+    if (clues.varion) shardCount++;
+    if (clues.zahir) shardCount++;
+    if (clues.miravel) shardCount++;
+    if (clues.arcadia) shardCount++;
+    let solvedPuzzles = 0;
+    if (puzzles.fiveEyed && puzzles.fiveEyed.solved) solvedPuzzles++;
+    if (puzzles.solarPrism && puzzles.solarPrism.solved) solvedPuzzles++;
+    if (puzzles.acousticChimes && puzzles.acousticChimes.solved) solvedPuzzles++;
+    if (puzzles.phaseTide && puzzles.phaseTide.solved) solvedPuzzles++;
+    const trust = j.trust || {};
+    const rayanTrust = Number(trust.rayan || 0);
+    const lianTrust = Number(trust.lian || 0);
+    const bossesDefeated = engine && engine._defeatedBosses ? engine._defeatedBosses.size : 0;
+
+    const statBox = (label, value) => `<div style="flex:1 1 200px;padding:11px 13px;border-radius:11px;border:1px solid rgba(242,215,159,.34);background:rgba(242,215,159,.07);text-align:center;">
+      <div class="kbs-muted" style="font-size:12px;color:#e8d9b0;">${label}</div>
+      <div style="font-size:19px;font-weight:700;color:#f2d79f;margin-top:4px;">${value}</div>
+    </div>`;
+
+    modalCard.innerHTML = `
+      <div style="max-height:76vh;overflow-y:auto;padding-left:6px;">
+        <div style="text-align:center;padding:8px 0 4px;">
+          <div style="font-size:13px;color:#8cecff;letter-spacing:.5px;">الشظايا الخمس تتوحّد في النور الأول</div>
+          <div class="kbs-title" style="font-size:28px;line-height:1.5;margin:6px 0 4px;">عبور بوابة أورنور — نهاية الرحلة</div>
+          <div style="height:2px;width:120px;margin:8px auto;background:linear-gradient(90deg,#7fe6ff,#f2d79f,#7fe6ff);border-radius:2px;"></div>
+        </div>
+        <div style="margin:14px 0;padding:14px 16px;border-radius:12px;border:1px solid rgba(127,230,255,.28);background:linear-gradient(135deg,rgba(30,64,88,.35),rgba(80,58,24,.3));font-size:14px;line-height:2.05;color:#f6ecd8;text-align:right;">
+          حين اجتمعت الشظايا الخمس في كفّ نادر، انفتحت البوابة الخامسة كما ينفتح الصباح بعد ليلٍ طويل. عبر النورُ العتبةَ لا ليُمحوَ الظلّ، بل ليتصالح معه؛ فتردّدت أصداء أجراس <strong style="color:#f2d79f;">إيلورا</strong> في غابات الشفق، ولمعت قمم <strong style="color:#f2d79f;">فاريون</strong> بالثلج والفجر معاً، وانعكست مرايا <strong style="color:#f2d79f;">زاهير</strong> فوق رمال المدينة الغارقة، وهدأت بحار <strong style="color:#f2d79f;">ميرافيل</strong> عند المرسى الأزرق، وامتلأت ساحات <strong style="color:#f2d79f;">أركاديا</strong> بدفء النور المستردّ.<br><br>
+          وخطا نادر نحو <strong style="color:#8cecff;">أورنور</strong>، المدينة التي حفظت ما عجزت الألسنة عن روايته، وخلفه ذاكرةُ كلّ بابٍ فُتح بالصبر وكلّ لغزٍ انحلّ بالإصغاء. وإلى جانبه سار <strong style="color:#9cf5be;">ليان</strong> بضوء قلبها، و<strong style="color:#9cf5be;">ريان</strong> بحرفته وإيمانه: ثلاثةٌ عرفوا أنّ العالم لا يُستعاد بالنسيان، بل بذاكرةٍ تُروى حول النار، ويدٍ تمتدّ حين يضعف النبض. هنا تكتمل الرحلة... ويفتح الأفق المفتوح أبوابه لاستكشافٍ حرّ لا نهاية له.
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:9px;margin-top:10px;">
+          ${statBox('المهام المكتملة (Completed Quests)', `${j.doneQuests} / ${j.totalQuests}`)}
+          ${statBox('الشظايا (Shards)', `${shardCount} / 5`)}
+          ${statBox('الألغاز المحلولة (Solved Puzzles)', `${solvedPuzzles} / 4`)}
+          ${statBox('ثقة الرفاق — ريان & ليان', `ريان: ${rayanTrust} · ليان: ${lianTrust}`)}
+          ${statBox('الزعماء المهزومون (Defeated Bosses)', `${bossesDefeated}`)}
+        </div>
+      </div>
+      <div style="margin-top:16px;display:flex;flex-direction:column;gap:4px;">
+        <button class="kbs-btn" id="finale-explore" style="border-color:rgba(127,230,255,.55);background:rgba(127,230,255,.1);">مواصلة الاستكشاف الحر</button>
+        <button class="kbs-btn" id="finale-menu">القائمة الرئيسية</button>
+      </div>`;
+
+    modalCard.querySelector('#finale-explore').onclick = () => {
+      audio.playUi();
+      engine._finaleTimer = 0;
+      if (engine.chromaticPulse) engine.chromaticPulse.value = 0.45;
+      saveGame(false);
+      resumePlay();
+      if (engine.wayfinding && typeof engine.wayfinding.ping === 'function') engine.wayfinding.ping();
+    };
+    modalCard.querySelector('#finale-menu').onclick = () => {
+      audio.playUi();
+      engine._finaleTimer = 0;
+      if (engine.chromaticPulse) engine.chromaticPulse.value = 0;
+      saveGame(false);
+      state.wasTitleSettings = false;
+      setMode('title');
+    };
   }
 
   function renderControls(compact = false) {
@@ -636,8 +962,24 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         audio.playUi();
         if (state.controlsFrom === 'playing') resumePlay(); else setMode('pause');
         e.preventDefault();
+      } else if (state.mode === 'inventory' || state.mode === 'skills') {
+        audio.playUi(); resumePlay(); e.preventDefault();
       } else if (state.mode === 'settings' || state.mode === 'journal' || state.mode === 'map') {
         audio.playUi(); setMode(state.wasTitleSettings && state.mode === 'settings' ? 'title' : 'pause'); e.preventDefault();
+      }
+    }
+    if (!e.repeat && !quests.isActive()) {
+      const invBound = matchesBinding('inventory', e.code);
+      const sklBound = matchesBinding('skills', e.code);
+      if (invBound || sklBound) {
+        const targetMode = invBound ? 'inventory' : 'skills';
+        if (state.mode === 'playing') {
+          audio.playUi(); setMode(targetMode); e.preventDefault();
+        } else if (state.mode === 'inventory' || state.mode === 'skills') {
+          audio.playUi();
+          if (state.mode === targetMode) resumePlay(); else setMode(targetMode);
+          e.preventDefault();
+        }
       }
     }
     if (e.code === 'KeyH' && !quests.isActive()) {
@@ -710,6 +1052,10 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     loadGame,
     update,
     renderJournal,
-    renderMap
+    renderMap,
+    renderInventory,
+    renderSkills,
+    renderFinale,
+    openFinale: () => setMode('finale')
   };
 }

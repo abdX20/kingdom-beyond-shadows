@@ -58,6 +58,7 @@ import { FAST_TRAVEL_DESTINATIONS, FAST_TRAVEL_BY_ID, resolveFastTravelLanding }
 const SCRATCH_MOUSE_DELTA = new THREE.Vector2();
 const SCRATCH_ECHO = new THREE.Vector3();
 const SCRATCH_INTERACT = new THREE.Vector3();
+const BURST_HIT_OPTS = Object.freeze({ stagger: 0.8 });
 // Module-scope scratch vectors for texel-snapped directional shadow following.
 const SHADOW_WORLD_UP = new THREE.Vector3(0, 1, 0);
 const SHADOW_RIGHT = new THREE.Vector3();
@@ -449,6 +450,12 @@ export class Engine {
     this.echoCooldown = 0;
     this.echoActiveRadius = COMBAT.echoRadius;
     this.lutMood = 0;
+    this.finaleCompleted = false;
+    this._finaleTimer = 0;
+    this._finaleClock = 0;
+    this.memoryBurstDamageScaled = COMBAT.memoryBurstDamage;
+    this.echoFocusCostScaled = COMBAT.echoFocusCost;
+    this.echoCooldownScaled = COMBAT.echoCooldown;
     this.hudUpdateAccum = 0;
     this.lastToast = '';
     this.audio = null;
@@ -680,7 +687,28 @@ export class Engine {
       textures: this.textures,
       architecture: this.architecture,
       combat: this.combat,
-      onToast: (msg) => this.showToast(msg)
+      onToast: (msg) => this.showToast(msg),
+      onLianHeal: () => {
+        if (typeof this.triggerHealFlash === 'function') this.triggerHealFlash();
+        if (this.audio && typeof this.audio.playResonantChime === 'function') this.audio.playResonantChime();
+        if (this.banterBox) {
+          this.banterBox.who.textContent = 'ليان';
+          this.banterBox.txt.textContent = '«لا تستسلم يا نادر، خذ من نور الذاكرة!»';
+          this.banterBox.el.style.opacity = '1';
+          this.banterBox.el.style.transform = 'translateY(0)';
+          if (this.banterBox.timer) clearTimeout(this.banterBox.timer);
+          this.banterBox.timer = setTimeout(() => {
+            if (!this.banterBox) return;
+            this.banterBox.el.style.opacity = '0';
+            this.banterBox.el.style.transform = 'translateY(8px)';
+          }, 5200);
+        }
+      },
+      onSupportSfx: (kind) => {
+        if (!this.audio) return;
+        if (kind === 'rayanHit' && typeof this.audio.playImpact === 'function') this.audio.playImpact(false);
+        else if (kind === 'rayanShot' && typeof this.audio.playUi === 'function') this.audio.playUi();
+      }
     });
 
     this._initHudMeters();
@@ -693,6 +721,7 @@ export class Engine {
     this.shared.uPlayerPos.value.copy(this.player.pos);
     this.shared.uEchoOrigin.value.copy(this.player.pos);
     this.playerController.updateCamera(PHYSICS.fixedDt, this.camera, this.terrain);
+    this.applyShardPassives();
     this.worldReady = true;
     this.applyPreset(this.presetName);
     this.resize();
@@ -850,7 +879,11 @@ export class Engine {
   }
 
   formatInteractLabel(interact) {
-    if (!interact || !interact.labelKey) return '';
+    if (!interact) return '';
+    if (interact.id === 'fifth_gate' && !this.finaleCompleted && this.getShardCount() >= 5) {
+      return 'عبور بوابة أورنور — البوابة الخامسة';
+    }
+    if (!interact.labelKey) return '';
     const nameKey = INTERACT_NAMES[interact.id];
     const label = nameKey
       ? safeT(interact.labelKey, { name: t(nameKey) })
@@ -1147,10 +1180,105 @@ export class Engine {
     }, 5200);
   }
 
-    triggerHealFlash() {
+  triggerHealFlash() {
     if (!this.healFlash) return;
     this.healFlash.style.opacity = '0.92';
     setTimeout(() => { if (this.healFlash) this.healFlash.style.opacity = '0'; }, 140);
+  }
+
+  // KBS_SHARD_PASSIVES_V1: Idempotent shard passives & shard/trust-scaled abilities (zero per-frame allocs)
+  getShardCount() {
+    const c = this.architecture && this.architecture.state ? this.architecture.state.sixthWorldClues : null;
+    if (!c) return 0;
+    let n = 0;
+    if (c.elora) n++;
+    if (c.varion) n++;
+    if (c.zahir) n++;
+    if (c.miravel) n++;
+    if (c.arcadia) n++;
+    return n;
+  }
+
+  applyShardPassives() {
+    const p = this.player;
+    if (!p) return 0;
+    const shards = this.getShardCount();
+    const rayanTrust = this.quests && typeof this.quests.getTrustValue === 'function'
+      ? this.quests.getTrustValue('rayan') : 0;
+    const lianTrust = this.quests && typeof this.quests.getTrustValue === 'function'
+      ? this.quests.getTrustValue('lian') : 0;
+
+    const prevMaxHealth = Number.isFinite(p.maxHealth) ? p.maxHealth : COMBAT.maxHealth;
+    const nextMaxHealth = COMBAT.maxHealth + 8 * shards;
+    const nextMaxFocus = COMBAT.maxFocus + 5 * shards;
+
+    p.maxHealth = nextMaxHealth;
+    if (nextMaxHealth > prevMaxHealth) {
+      p.health = Math.min(nextMaxHealth, p.health + (nextMaxHealth - prevMaxHealth));
+    } else if (p.health > nextMaxHealth) {
+      p.health = nextMaxHealth;
+    }
+    p.maxFocus = nextMaxFocus;
+    p.focus = clamp(p.focus, 0, nextMaxFocus);
+    p.staminaRegenMultiplier = 1 + 0.05 * shards;
+    p.parryWindowScale = 1 + 0.06 * shards + 0.03 * rayanTrust;
+
+    this.memoryBurstDamageScaled = COMBAT.memoryBurstDamage * (1 + 0.06 * shards) + 2 * lianTrust;
+    this.echoFocusCostScaled = Math.max(8, COMBAT.echoFocusCost - 1.2 * shards - lianTrust);
+    this.echoCooldownScaled = COMBAT.echoCooldown * Math.max(0.55, 1 - 0.05 * shards - 0.015 * lianTrust);
+    this.shardPassiveCount = shards;
+    return shards;
+  }
+
+  // Snapshot for the Skills modal (called only when modal opens/renders, never per-frame).
+  getAbilitySnapshot() {
+    this.applyShardPassives();
+    const trust = this.quests && typeof this.quests.getTrustValue === 'function'
+      ? { rayan: this.quests.getTrustValue('rayan'), lian: this.quests.getTrustValue('lian') }
+      : { rayan: 0, lian: 0 };
+    return {
+      shards: this.getShardCount(),
+      trust,
+      maxHealth: this.player ? this.player.maxHealth : COMBAT.maxHealth,
+      baseMaxHealth: COMBAT.maxHealth,
+      maxFocus: this.player ? this.player.maxFocus : COMBAT.maxFocus,
+      baseMaxFocus: COMBAT.maxFocus,
+      staminaRegenMult: this.player ? (this.player.staminaRegenMultiplier || 1) : 1,
+      parryWindow: COMBAT.parryWindow * (this.player ? (this.player.parryWindowScale || 1) : 1),
+      baseParryWindow: COMBAT.parryWindow,
+      burstDamage: this.memoryBurstDamageScaled,
+      baseBurstDamage: COMBAT.memoryBurstDamage,
+      burstRadius: COMBAT.memoryBurstRadius,
+      burstFocusCost: COMBAT.memoryBurstFocusCost,
+      echoFocusCost: this.echoFocusCostScaled,
+      baseEchoFocusCost: COMBAT.echoFocusCost,
+      echoCooldown: this.echoCooldownScaled,
+      baseEchoCooldown: COMBAT.echoCooldown,
+      echoRadius: COMBAT.echoRadius,
+      companion: this.ai && typeof this.ai.getCompanionSupportState === 'function'
+        ? this.ai.getCompanionSupportState() : null
+    };
+  }
+
+  openFinaleSequence() {
+    if (!this.menus) return;
+    if (this.menus.getMode() === 'finale') return;
+    if (this.quests && typeof this.quests.tryAdvance === 'function') {
+      this.quests.tryAdvance('q_fifth_gate');
+    }
+    this.finaleCompleted = true;
+    if (this.architecture && this.architecture.state) this.architecture.state.finaleCompleted = true;
+    this._finaleTimer = 4.5;
+    this._finaleClock = 0;
+    this.chromaticPulse.value = 1.0;
+    if (typeof this.triggerHealFlash === 'function') this.triggerHealFlash();
+    if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
+    if (typeof this.showDiscoveryBanner === 'function') {
+      this.showDiscoveryBanner('عبور بوابة أورنور', 'اكتملت شظايا العالم السادس — نهاية الرحلة');
+    }
+    this.menus.setMode('finale');
+    if (this.wayfinding && typeof this.wayfinding.ping === 'function') this.wayfinding.ping();
+    if (typeof this.menus.saveGame === 'function') this.menus.saveGame(false);
   }
 
   showToast(message) {
@@ -1229,7 +1357,7 @@ export class Engine {
     this.echoTimer = COMBAT.echoDuration;
     this.echoElapsed = 0;
     this.echoActiveRadius = radius;
-    this.echoCooldown = COMBAT.echoCooldown;
+    this.echoCooldown = this.echoCooldownScaled || COMBAT.echoCooldown;
     this.echoPulse = 1.0;
     this.chromaticPulse.value = 1.0;
     this.shared.uEchoOrigin.value.copy(origin);
@@ -1370,16 +1498,29 @@ export class Engine {
       this.triggerEcho(result.origin);
     } else if (result.type === 'sixthClue') {
       this.chromaticPulse.value = 1.0;
-      this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
-      this.showDiscoveryBanner(`\u0634\u0638\u064a\u0629 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 (${result.count} / 5)`, '\u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u062b\u0631\u064a');
+      this.applyShardPassives();
+      if (result.count >= 5) {
+        this.showToast('اكتملت الشظايا الخمس (5 / 5)! عُد إلى البوابة الخامسة في أركاديا لعبور بوابة أورنور.');
+        this.showDiscoveryBanner('شظايا العالم السادس: 5 / 5', 'عُد إلى البوابة الخامسة في أركاديا');
+        if (this.wayfinding && typeof this.wayfinding.ping === 'function') this.wayfinding.ping();
+      } else {
+        this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
+        this.showDiscoveryBanner(`\u0634\u0638\u064a\u0629 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 (${result.count} / 5)`, '\u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u062b\u0631\u064a');
+      }
       this.triggerCompanionBanter('shard');
     } else if (result.type === 'fifthBell') {
       this.chromaticPulse.value = 0.7;
       this.showToast(result.message || t('q_sq001_obj2'));
     } else if (result.type === 'fifthGate') {
-      this.chromaticPulse.value = 0.85;
-      this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
-      if (this.quests) this.quests.notifyInteract({ type: 'npc', id: 'fifth_gate' }, this.player.pos);
+      const shardCount = Number.isFinite(result.shards) ? result.shards : this.getShardCount();
+      if (shardCount >= 5) {
+        this.openFinaleSequence();
+        return result;
+      } else {
+        this.chromaticPulse.value = 0.85;
+        this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
+        if (this.quests) this.quests.notifyInteract({ type: 'npc', id: 'fifth_gate' }, this.player.pos);
+      }
     } else if (result.type === 'puzzleSolved') {
       this.showToast(result.message || t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
       if (this.quests) this.quests.notifyInteract(result, this.player.pos);
@@ -1543,10 +1684,15 @@ export class Engine {
           p.health = p.maxHealth;
           p.stamina = p.maxStamina;
           p.focus = p.maxFocus;
+          this.applyShardPassives();
+          p.health = p.maxHealth;
           this.playerController.teleportTo(rx, rz, p.yaw);
           p.invulnTimer = 2.2;
           if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
             this.ai.warpCompanionsTo(rx, rz, p.yaw);
+          }
+          if (this.ai && typeof this.ai.resetCompanionCooldowns === 'function') {
+            this.ai.resetCompanionCooldowns();
           }
           this.showToast('\u0639\u062f\u062a \u0625\u0644\u0649 \u0646\u0627\u0631 \u0627\u0644\u0645\u062e\u064a\u0651\u0645 \u0628\u0643\u0627\u0645\u0644 \u0642\u0648\u0627\u0643');
         }
@@ -1565,6 +1711,7 @@ export class Engine {
     }
     // KBS_QUEST_TICK_V1: Keep proximity quests (reach/visit) updating during active gameplay
     if (this.quests) this.quests.update(dt, this.player ? this.player.pos : null);
+    this.applyShardPassives();
 
     // q_silence: completing the oren_chamber dialogue OR defeating the Guardian of Silence advances the quest.
     if (this.quests && this.ai && typeof this.quests.getTarget === 'function') {
@@ -1588,7 +1735,7 @@ export class Engine {
     const echoPressed = this.input.pressedAction(ACTIONS.echoVision);
     const burstPressed = this.input.pressedAction(ACTIONS.memoryBurst) && !interactResult;
     if (echoPressed || burstPressed) {
-      const cost = burstPressed ? COMBAT.memoryBurstFocusCost : COMBAT.echoFocusCost;
+      const cost = burstPressed ? COMBAT.memoryBurstFocusCost : this.echoFocusCostScaled;
       if (this.echoCooldown > 0 || this.player.focus < cost) {
         this.showToast(t('hud_echo_ready'));
       } else {
@@ -1599,7 +1746,7 @@ export class Engine {
           for (let i = 0; i < this.ai.enemies.length; i++) {
             const e = this.ai.enemies[i];
             if (e.alive && e.position.distanceTo(this.player.pos) <= COMBAT.memoryBurstRadius) {
-              e.takeDamage(COMBAT.memoryBurstDamage, this.player.pos, { stagger: 0.8 });
+              e.takeDamage(this.memoryBurstDamageScaled, this.player.pos, BURST_HIT_OPTS);
             }
           }
         }
@@ -1790,6 +1937,13 @@ export class Engine {
     this.echoPass.uniforms.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
     this.echoPass.uniforms.uCameraWorld.value.copy(this.camera.matrixWorld);
     this._updateKingdomAtmosphere(frameDt);
+    if (this._finaleTimer > 0) {
+      this._finaleTimer = Math.max(0, this._finaleTimer - frameDt);
+      this._finaleClock += frameDt;
+      const k = this._finaleTimer / 4.5;
+      this.chromaticPulse.value = Math.max(0, (0.42 + 0.3 * Math.sin(this._finaleClock * 6.5)) * k + 0.08 * k);
+      if (this._finaleTimer <= 0) this.chromaticPulse.value = 0;
+    }
     this.composer.render(frameDt);
   }
 

@@ -681,6 +681,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     reset,
     getJournalData,
     getTarget,
+    getTrustValue: (key) => Number(state.trust[key] || 0),
     SAVE_KEY
   };
 }

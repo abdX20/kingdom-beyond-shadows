@@ -368,7 +368,7 @@ export function createEnemy({ type = 'shadow_stalker', textures, terrain, scene,
   return actor;
 }
 
-export function createAIDirector({ scene, terrain, textures, architecture, combat, onToast }) {
+export function createAIDirector({ scene, terrain, textures, architecture, combat, onToast, onLianHeal, onSupportSfx }) {
   const companions = [];
   const npcs = [];
   const enemies = [];
@@ -1022,6 +1022,246 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     }
   }
 
+  // KBS_COMPANION_SUPPORT_V1: Lian emergency heal & Rayan resonance orb support (pooled, zero per-frame allocs)
+  const COMPANION_SUPPORT = Object.freeze({
+    lianRadius: 18,
+    lianHpThreshold: 0.35,
+    lianHealRatio: 0.28,
+    lianCooldownMax: 22,
+    rayanRange: 16,
+    rayanCooldownMax: 12,
+    rayanDamage: 14,
+    rayanStagger: 1.8,
+    orbSpeed: 28,
+    orbLifeMax: 2.5
+  });
+  const LIAN_HEAL_LINE = 'ليان: «لا تستسلم يا نادر، خذ من نور الذاكرة!»';
+  const RAYAN_HIT_OPTS = Object.freeze({ stagger: COMPANION_SUPPORT.rayanStagger });
+  let lianCooldown = 0;
+  let rayanCooldown = 0;
+
+  const _supportDir = new THREE.Vector3();
+  const _supportOrigin = new THREE.Vector3();
+  const companionOrbGeo = new THREE.SphereGeometry(0.24, 12, 10);
+  const companionHaloGeo = new THREE.SphereGeometry(0.52, 12, 10);
+  const companionBurstGeo = new THREE.SphereGeometry(0.55, 12, 8);
+  const companionOrbMat = new THREE.MeshBasicMaterial({ color: 0xd8fbff, toneMapped: false });
+  const companionHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x4fe3ff, transparent: true, opacity: 0.42,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+  });
+  const orbPool = [];
+  for (let i = 0; i < 4; i++) {
+    const grp = new THREE.Group();
+    grp.add(new THREE.Mesh(companionOrbGeo, companionOrbMat));
+    grp.add(new THREE.Mesh(companionHaloGeo, companionHaloMat));
+    grp.visible = false;
+    scene.add(grp);
+    orbPool.push({ group: grp, vel: new THREE.Vector3(), target: null, life: 0, active: false });
+  }
+  const burstPool = [];
+  let burstCursor = 0;
+  for (let i = 0; i < 6; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x7fe6ff, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+    });
+    const mesh = new THREE.Mesh(companionBurstGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    burstPool.push({ mesh, mat, timer: 0, maxTimer: 0.38, active: false });
+  }
+
+  function spawnCompanionBurst(x, y, z) {
+    const b = burstPool[burstCursor];
+    burstCursor = (burstCursor + 1) % burstPool.length;
+    b.mesh.position.set(x, y, z);
+    b.mesh.scale.setScalar(0.35);
+    b.mat.opacity = 0.95;
+    b.mesh.visible = true;
+    b.timer = b.maxTimer;
+    b.active = true;
+  }
+
+  function deactivateOrb(slot) {
+    slot.active = false;
+    slot.group.visible = false;
+    slot.target = null;
+    slot.life = 0;
+  }
+
+  function fireRayanOrb(target) {
+    let slot = null;
+    for (let i = 0; i < orbPool.length; i++) {
+      if (!orbPool[i].active) { slot = orbPool[i]; break; }
+    }
+    if (!slot || !target || !target.position) return false;
+    const useRayanPos = !!(rayan && rayan.position && rayan.rig && rayan.rig.root.visible);
+    _supportOrigin.set(
+      useRayanPos ? rayan.position.x : target.position.x,
+      useRayanPos ? rayan.position.y + 1.35 : target.position.y + 1.4,
+      useRayanPos ? rayan.position.z : target.position.z
+    );
+    slot.group.position.copy(_supportOrigin);
+    _supportDir.set(
+      target.position.x - _supportOrigin.x,
+      target.position.y + 1.05 - _supportOrigin.y,
+      target.position.z - _supportOrigin.z
+    );
+    if (_supportDir.lengthSq() > 0.000001) _supportDir.normalize();
+    else _supportDir.set(0, 0, 1);
+    slot.vel.copy(_supportDir).multiplyScalar(COMPANION_SUPPORT.orbSpeed);
+    slot.target = target;
+    slot.life = 0;
+    slot.active = true;
+    slot.group.visible = true;
+    return true;
+  }
+
+  function updateCompanionSupport(dt, player) {
+    if (lianCooldown > 0) lianCooldown = Math.max(0, lianCooldown - dt);
+    if (rayanCooldown > 0) rayanCooldown = Math.max(0, rayanCooldown - dt);
+
+    // Animate pooled burst flashes.
+    for (let i = 0; i < burstPool.length; i++) {
+      const b = burstPool[i];
+      if (!b.active) continue;
+      b.timer -= dt;
+      if (b.timer <= 0) {
+        b.active = false;
+        b.mesh.visible = false;
+        b.mat.opacity = 0;
+      } else {
+        const k = 1 - b.timer / b.maxTimer;
+        b.mesh.scale.setScalar(0.35 + k * 2.3);
+        b.mat.opacity = (1 - k) * 0.9;
+      }
+    }
+
+    // Advance pooled Rayan orbs & resolve hits.
+    for (let i = 0; i < orbPool.length; i++) {
+      const slot = orbPool[i];
+      if (!slot.active) continue;
+      slot.life += dt;
+      if (slot.life >= COMPANION_SUPPORT.orbLifeMax) {
+        spawnCompanionBurst(slot.group.position.x, slot.group.position.y, slot.group.position.z);
+        deactivateOrb(slot);
+        continue;
+      }
+      const pos = slot.group.position;
+      const tgt = slot.target;
+      if (tgt && tgt.alive && !tgt.dead && tgt.position) {
+        _supportDir.set(
+          tgt.position.x - pos.x,
+          tgt.position.y + 1.05 - pos.y,
+          tgt.position.z - pos.z
+        );
+        if (_supportDir.lengthSq() > 0.000001) {
+          _supportDir.normalize().multiplyScalar(COMPANION_SUPPORT.orbSpeed);
+          slot.vel.copy(_supportDir);
+        }
+      }
+      pos.x += slot.vel.x * dt;
+      pos.y += slot.vel.y * dt;
+      pos.z += slot.vel.z * dt;
+
+      let hitEnemy = null;
+      for (let j = 0; j < enemies.length; j++) {
+        const e = enemies[j];
+        if (!e || !e.alive || e.dead || !e.position) continue;
+        const dx = pos.x - e.position.x;
+        const dy = pos.y - (e.position.y + 1.0);
+        const dz = pos.z - e.position.z;
+        if (dx * dx + dy * dy + dz * dz <= 2.1) { hitEnemy = e; break; }
+      }
+      if (hitEnemy) {
+        hitEnemy.takeDamage(COMPANION_SUPPORT.rayanDamage, pos, RAYAN_HIT_OPTS);
+        spawnCompanionBurst(pos.x, pos.y, pos.z);
+        if (typeof onSupportSfx === 'function') onSupportSfx('rayanHit');
+        deactivateOrb(slot);
+      }
+    }
+
+    if (!player || !player.pos || !(player.health > 0)) return;
+
+    // Active combat check: alive enemy within 18m (Rayan targeting uses 16m).
+    let nearest18 = null, nearest18D2 = COMPANION_SUPPORT.lianRadius * COMPANION_SUPPORT.lianRadius;
+    let nearest16 = null, nearest16D2 = COMPANION_SUPPORT.rayanRange * COMPANION_SUPPORT.rayanRange;
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e || !e.alive || e.dead || !e.position) continue;
+      const dx = e.position.x - player.pos.x;
+      const dz = e.position.z - player.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 <= nearest18D2) { nearest18D2 = d2; nearest18 = e; }
+      if (d2 <= nearest16D2) { nearest16D2 = d2; nearest16 = e; }
+    }
+
+    // Lian: emergency light-of-memory heal when Nader drops below 35% HP in combat.
+    if (lianActive && lianCooldown <= 0 && nearest18 && player.maxHealth > 0 &&
+        player.health < player.maxHealth * COMPANION_SUPPORT.lianHpThreshold) {
+      const healAmount = player.maxHealth * COMPANION_SUPPORT.lianHealRatio;
+      player.health = Math.min(player.maxHealth, player.health + healAmount);
+      lianCooldown = COMPANION_SUPPORT.lianCooldownMax;
+      if (onToast) onToast(LIAN_HEAL_LINE);
+      if (typeof onLianHeal === 'function') {
+        onLianHeal(healAmount);
+      } else if (typeof window !== 'undefined' && window.__KBS__ && window.__KBS__.engine &&
+                 typeof window.__KBS__.engine.triggerHealFlash === 'function') {
+        window.__KBS__.engine.triggerHealFlash();
+      }
+    }
+
+    // Rayan: fires a glowing cyan resonance orb every 12s in active combat.
+    if (rayanActive && rayanCooldown <= 0 && nearest16) {
+      if (fireRayanOrb(nearest16)) {
+        rayanCooldown = COMPANION_SUPPORT.rayanCooldownMax;
+        if (typeof onSupportSfx === 'function') onSupportSfx('rayanShot');
+      } else {
+        rayanCooldown = 1.0;
+      }
+    }
+  }
+
+  function resetCompanionCooldowns() {
+    lianCooldown = 0;
+    rayanCooldown = 0;
+    for (let i = 0; i < orbPool.length; i++) deactivateOrb(orbPool[i]);
+    for (let i = 0; i < burstPool.length; i++) {
+      burstPool[i].active = false;
+      burstPool[i].timer = 0;
+      burstPool[i].mesh.visible = false;
+      burstPool[i].mat.opacity = 0;
+    }
+  }
+
+  function setCompanionsActive(rayanOn, lianOn) {
+    if (typeof rayanOn === 'boolean') {
+      rayanActive = rayanOn;
+      if (rayan && rayan.rig && rayan.rig.root) rayan.rig.root.visible = rayanActive;
+      if (rayanNpc && rayanNpc.rig && rayanNpc.rig.root) rayanNpc.rig.root.visible = !rayanActive;
+    }
+    if (typeof lianOn === 'boolean') {
+      lianActive = lianOn;
+      if (lian && lian.rig && lian.rig.root) lian.rig.root.visible = lianActive;
+    }
+  }
+
+  function getCompanionSupportState() {
+    return {
+      rayanActive: !!rayanActive,
+      lianActive: !!lianActive,
+      lianCooldown: Math.max(0, lianCooldown),
+      rayanCooldown: Math.max(0, rayanCooldown),
+      lianCooldownMax: COMPANION_SUPPORT.lianCooldownMax,
+      rayanCooldownMax: COMPANION_SUPPORT.rayanCooldownMax,
+      lianHealRatio: COMPANION_SUPPORT.lianHealRatio,
+      lianHpThreshold: COMPANION_SUPPORT.lianHpThreshold,
+      rayanDamage: COMPANION_SUPPORT.rayanDamage,
+      rayanRange: COMPANION_SUPPORT.rayanRange
+    };
+  }
+
   function update(dt, player, input) {
     void input;
     dt = clamp(dt || 0, 0, 0.05);
@@ -1030,6 +1270,7 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     const playerSpeed = player.moveSpeed || 0;
 
     // Companions join after meeting Rayan / reaching Library of Memories.
+    if (rayan && rayan.rig && rayan.rig.root) rayan.rig.root.visible = rayanActive;
     if (rayanActive && rayan && typeof rayan.update === 'function') rayan.update(dt, player.pos, playerYaw, playerSpeed);
     const ldx = player.pos.x - (-860);
     const ldz = player.pos.z - 390;
@@ -1064,6 +1305,8 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
         }
       }
     }
+
+    updateCompanionSupport(dt, player);
 
     // Interactive prompt text (cached; all Arabic via t()).
     const npc = nearestNpc(player.pos, player.feetY + 1.2, 3.4);
@@ -1105,6 +1348,16 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     for (let i = 0; i < companions.length; i++) disposeRig(companions[i].rig);
     for (let i = 0; i < npcs.length; i++) disposeRig(npcs[i].rig);
     for (let i = 0; i < enemies.length; i++) disposeRig(enemies[i].rig);
+    for (let i = 0; i < orbPool.length; i++) scene.remove(orbPool[i].group);
+    for (let i = 0; i < burstPool.length; i++) {
+      scene.remove(burstPool[i].mesh);
+      burstPool[i].mat.dispose();
+    }
+    companionOrbGeo.dispose();
+    companionHaloGeo.dispose();
+    companionBurstGeo.dispose();
+    companionOrbMat.dispose();
+    companionHaloMat.dispose();
     companions.length = 0;
     npcs.length = 0;
     enemies.length = 0;
@@ -1116,6 +1369,11 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
     companions, npcs, enemies,
     nearestNpc, interactNpc, speak, update, getStats, dispose,
     warpCompanionsTo,
+    resetCompanionCooldowns,
+    setCompanionsActive,
+    getCompanionSupportState,
+    get isRayanActive() { return rayanActive; },
+    get isLianActive() { return lianActive; },
     get currentPrompt() { return currentPrompt; }
   };
 }

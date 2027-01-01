@@ -46,6 +46,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     maxStamina: COMBAT.maxStamina,
     maxFocus: COMBAT.maxFocus,
     staminaRegenDelay: 0,
+    staminaRegenMultiplier: 1,
+    parryWindowScale: 1,
     timeSinceDamage: 10,
     // state
     pose: 'idle',
@@ -421,7 +423,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       }
     }
     player.parryTimer = COMBAT.parryCooldown;
-    player.parryWindow = COMBAT.parryWindow;
+    player.parryWindow = COMBAT.parryWindow * (player.parryWindowScale || 1);
     player.pose = 'parry';
     return true;
   }
@@ -461,7 +463,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
 
     // Timers & resource regeneration
     if (player.staminaRegenDelay > 0) player.staminaRegenDelay = Math.max(0, player.staminaRegenDelay - dt);
-    else player.stamina = clamp(player.stamina + COMBAT.staminaRegen * dt, 0, player.maxStamina);
+    else player.stamina = clamp(player.stamina + COMBAT.staminaRegen * (player.staminaRegenMultiplier || 1) * dt, 0, player.maxStamina);
     player.focus = clamp(player.focus + COMBAT.focusRegen * dt * 0.25, 0, player.maxFocus);
     player.timeSinceDamage += dt;
     if (player.timeSinceDamage > 6 && player.health < player.maxHealth) {

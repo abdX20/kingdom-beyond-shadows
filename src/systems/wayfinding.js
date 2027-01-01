@@ -214,6 +214,22 @@ export function createWayfindingSystem({ scene, hudRoot, terrain, quests, archit
     }
     if (best) return best;
 
+    // All five Sixth World shards found: guide free-roam compass to the Fifth Gate in Arcadia.
+    const swc = architecture.state && architecture.state.sixthWorldClues;
+    const finaleDone = !!(architecture.state && architecture.state.finaleCompleted);
+    if (!finaleDone && swc && swc.elora && swc.varion && swc.zahir && swc.miravel && swc.arcadia) {
+      const gateInter = findById(inters, 'fifth_gate');
+      if (gateInter && gateInter.position) {
+        return {
+          id: 'fifth_gate',
+          name: 'البوابة الخامسة — بوابة أورنور',
+          nameKey: '',
+          x: gateInter.position.x,
+          z: gateInter.position.z
+        };
+      }
+    }
+
     // Fallback: guide to nearest unsolved kingdom gate key puzzle
     const gk = architecture.state && architecture.state.gateKeys ? architecture.state.gateKeys : null;
     const fallbacks = [

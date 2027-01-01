@@ -90,8 +90,20 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       phaseTide: { presentWeight: 0, memoryWeight: 0, solved: false }
     },
     subRealm: null,
+    finaleCompleted: false,
     discovered: new Set()
   };
+
+  // KBS_ARCH_SAVE_V1: Visual sync hooks populated during world build (save/load & new-game reset)
+  const _puzzleVisualSync = {
+    fiveEyed: null,
+    bell: null,
+    solarPrism: null,
+    phaseTide: null
+  };
+  let fiveEyedResonanceReset = null;
+  let solarPrismPuzzleObj = null;
+  let phaseTideCratesRef = null;
 
   // -------------------------------------------------------------------------
   // Collider registration across every overlapped SpatialHash cell
@@ -672,13 +684,14 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     shard.position.set(x, y + 1.3, z);
     shard.rotation.z = 0.12;
     group.add(shard);
-    addVolumetricCone(x, y + 0.3, z, 2.2, 12, 0x7fe6ff, 0.45, x * 0.02);
+    const cone = addVolumetricCone(x, y + 0.3, z, 2.2, 12, 0x7fe6ff, 0.45, x * 0.02);
     const entry = {
       id: `sixth_${kingdom}`,
       kingdom,
       hintKey,
       position: new THREE.Vector3(x, y, z),
       mesh: shard,
+      cone,
       collected: false
     };
     clues.push(entry);
@@ -687,6 +700,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
       entry.collected = true;
       state.sixthWorldClues[kingdom] = true;
       shard.visible = false;
+      if (cone) cone.visible = false;
       const count = Object.values(state.sixthWorldClues).filter(Boolean).length;
       return { type: 'sixthClue', kingdom, count, message: t('hud_sixth_clue', { count }) };
     });
@@ -1191,6 +1205,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
     // KBS_FIVE_EYED_FIX_V1
     let resonanceStep = puzzleState.solved ? 3 : 0;
+    fiveEyedResonanceReset = (step) => { resonanceStep = step; };
     const fiveEyedPuzzle = {
       id: 'five_eyed_resonance',
       archetype: 'Five-Eyed Rune Resonance',
@@ -1210,6 +1225,10 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
           message: t('q_mq02_obj2')
         };
       }
+    };
+    _puzzleVisualSync.fiveEyed = (solvedFlag) => {
+      applyRings();
+      for (let i = 0; i < eyes.length; i++) eyes[i].material = solvedFlag ? glowGold : glowCyan;
     };
     puzzles.push(fiveEyedPuzzle);
     addInteractable('five_eyed_portal', 'q_mq02_obj1', px, pg + 1.5, pz + 4.8, 7.0, () => {
@@ -1633,6 +1652,21 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     // (Fixes the unreachable floating-steps bug while keeping bell_1..bell_5 quest logic 100% intact)
     const bellAngles = [-0.25, -0.95, -1.65, -2.35, -3.0]; // Arc from East -> North -> West (South stays wide open!)
     const bells = [];
+    let bellRungLight = null;
+    _puzzleVisualSync.bell = (rung) => {
+      if (rung) {
+        waterfall.material.opacity = 0.22;
+        waterfall.material.emissive.setHex(0xf2d79f);
+        waterfall.material.emissiveIntensity = 1.8;
+        if (!bellRungLight) bellRungLight = addPointLight(wfX, g + 6, wfZ, 0xf2d79f, 22, 42);
+        bellRungLight.visible = true;
+      } else {
+        waterfall.material.emissive.setHex(0x2a80a8);
+        waterfall.material.emissiveIntensity = 0.75;
+        waterfall.material.opacity = 0.72;
+        if (bellRungLight) bellRungLight.visible = false;
+      }
+    };
     for (let i = 0; i < 5; i++) {
       const a = bellAngles[i];
       const bx0 = cx + Math.cos(a) * 16.5;
@@ -1666,10 +1700,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
           if (i === 4) {
             state.bellRung = true;
             state.gateKeys.second = true;
-            waterfall.material.opacity = 0.22;
-            waterfall.material.emissive.setHex(0xf2d79f);
-            waterfall.material.emissiveIntensity = 1.8;
-            addPointLight(wfX, g + 6, wfZ, 0xf2d79f, 22, 42);
+            if (_puzzleVisualSync.bell) _puzzleVisualSync.bell(true);
             return { type: 'fifthBell', bellRung: true, message: t('q_sq001_obj2') };
           }
           return { type: 'bell', index: i + 1 };
@@ -2168,14 +2199,23 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
     const relayBeam = addVolumetricCone(sx, sg + 1, sz + 4, 2.4, 18, 0xf2d79f, 0.7, 11.3);
     relayBeam.visible = false;
-    puzzles.push({
+    solarPrismPuzzleObj = {
       id: 'solar_prism_relay',
       archetype: 'Solar-Prism Mirror Relays',
       kingdom: 'zahir',
       position: new THREE.Vector3(sx, sg + 4, sz - 12),
       solved: () => state.puzzles.solarPrism.solved,
       onSolve: () => { relayBeam.visible = true; }
-    });
+    };
+    puzzles.push(solarPrismPuzzleObj);
+    _puzzleVisualSync.solarPrism = (solvedFlag) => {
+      const mArr = state.puzzles.solarPrism.mirrors;
+      for (let i = 0; i < mirrors.length; i++) {
+        mirrors[i].rotation.y = (Number(mArr[i]) || 0) * Math.PI * 0.25;
+      }
+      relayBeam.visible = !!solvedFlag;
+      if (solarPrismPuzzleObj) solarPrismPuzzleObj._didSolve = !!solvedFlag;
+    };
 
     // Zahir Secret: sinkhole aligned with the empty constellation.
     const zx = 1480, zz = 1010, zg = terrain.heightAt(zx, zz);
@@ -2670,6 +2710,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         return { type: 'puzzle', id: 'phase_tide_weight_lock' };
       });
     }
+    phaseTideCratesRef = crates;
+    _puzzleVisualSync.phaseTide = (visibleArr) => {
+      if (crates[0]) crates[0].visible = visibleArr ? !!visibleArr[0] : true;
+      if (crates[1]) crates[1].visible = visibleArr ? !!visibleArr[1] : true;
+    };
     puzzles.push({
       id: 'phase_tide_weight_lock',
       archetype: 'Phase-Tide Weight Locks',
@@ -2830,8 +2875,9 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     animated.push((time) => { fifthGate.rotation.z = time * 0.12; });
     addInteractable('fifth_gate', 'q_mq39_title', sx, sg + 5, sz + 19, 5.0, () => {
       const keys = Object.values(state.gateKeys).filter(Boolean).length;
+      const shards = Object.values(state.sixthWorldClues).filter(Boolean).length;
       state.subRealm = keys >= 4 ? 'or_noor' : null;
-      return { type: 'fifthGate', unlocked: keys >= 4, keys, subRealm: state.subRealm };
+      return { type: 'fifthGate', unlocked: keys >= 4, keys, shards, allShards: shards >= 5, subRealm: state.subRealm };
     });
 
     // Or-Noor (المدينة المنسية): suspended stone streets, frozen rain & blue
@@ -2990,6 +3036,11 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     let bestScore = Infinity;
     for (let i = 0; i < interactables.length; i++) {
       const item = interactables[i];
+      if (item.id && item.id.startsWith('sixth_')) {
+        const k = item.id.slice(6);
+        if (state.sixthWorldClues[k]) continue;
+        if (item.id === 'sixth_elora' && !state.bellRung) continue;
+      }
       const dx = item.position.x - playerPos.x;
       const dz = item.position.z - playerPos.z;
       const dy = Math.abs(item.position.y - playerPos.y);
@@ -3800,6 +3851,162 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   }
   // KBS_KINGDOM_OVERHAUL_V2_END
 
+  // KBS_ARCH_SAVE_V1: Persistence helpers (also compatible with legacy data.world shape)
+  function syncClueVisuals() {
+    for (let i = 0; i < clues.length; i++) {
+      const c = clues[i];
+      if (!c) continue;
+      const collected = c.kingdom ? !!state.sixthWorldClues[c.kingdom] : !!c.collected;
+      c.collected = collected;
+      if (c.mesh) c.mesh.visible = !collected;
+      if (c.cone) c.cone.visible = !collected;
+    }
+  }
+
+  function syncAllPuzzleVisuals(phaseTideCrateVis) {
+    if (_puzzleVisualSync.fiveEyed) _puzzleVisualSync.fiveEyed(state.puzzles.fiveEyed.solved);
+    if (_puzzleVisualSync.bell) _puzzleVisualSync.bell(state.bellRung);
+    if (_puzzleVisualSync.solarPrism) _puzzleVisualSync.solarPrism(state.puzzles.solarPrism.solved);
+    if (_puzzleVisualSync.phaseTide) _puzzleVisualSync.phaseTide(phaseTideCrateVis || null);
+    syncClueVisuals();
+  }
+
+  function getSaveData() {
+    const p = state.puzzles;
+    return {
+      bellRung: !!state.bellRung,
+      finaleCompleted: !!state.finaleCompleted,
+      gateKeys: {
+        first: !!state.gateKeys.first,
+        second: !!state.gateKeys.second,
+        third: !!state.gateKeys.third,
+        fourth: !!state.gateKeys.fourth
+      },
+      sixthWorldClues: {
+        elora: !!state.sixthWorldClues.elora,
+        varion: !!state.sixthWorldClues.varion,
+        zahir: !!state.sixthWorldClues.zahir,
+        miravel: !!state.sixthWorldClues.miravel,
+        arcadia: !!state.sixthWorldClues.arcadia
+      },
+      puzzles: {
+        fiveEyed: { solved: !!p.fiveEyed.solved, rings: p.fiveEyed.rings.slice(0, 3) },
+        solarPrism: { solved: !!p.solarPrism.solved, mirrors: p.solarPrism.mirrors.slice(0, 3) },
+        acousticChimes: { solved: !!p.acousticChimes.solved, sequence: p.acousticChimes.sequence.slice(0, 4) },
+        phaseTide: {
+          presentWeight: Number(p.phaseTide.presentWeight) || 0,
+          memoryWeight: Number(p.phaseTide.memoryWeight) || 0,
+          solved: !!p.phaseTide.solved,
+          crateVisible: phaseTideCratesRef
+            ? [!!phaseTideCratesRef[0].visible, !!phaseTideCratesRef[1].visible]
+            : [true, true]
+        }
+      }
+    };
+  }
+
+  function applySaveData(data) {
+    if (!data || typeof data !== 'object') {
+      // Save without architecture data: still align clue flags/meshes to current state.
+      syncClueVisuals();
+      return false;
+    }
+    if (typeof data.bellRung === 'boolean') state.bellRung = data.bellRung;
+    state.finaleCompleted = data.finaleCompleted === true;
+    if (data.gateKeys && typeof data.gateKeys === 'object') {
+      const keys = ['first', 'second', 'third', 'fourth'];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (typeof data.gateKeys[k] === 'boolean') state.gateKeys[k] = data.gateKeys[k];
+      }
+    }
+    if (data.sixthWorldClues && typeof data.sixthWorldClues === 'object') {
+      const kingdoms = ['elora', 'varion', 'zahir', 'miravel', 'arcadia'];
+      for (let i = 0; i < kingdoms.length; i++) {
+        const k = kingdoms[i];
+        if (k in data.sixthWorldClues) state.sixthWorldClues[k] = !!data.sixthWorldClues[k];
+      }
+    }
+    const p = state.puzzles;
+    const srcPuzzles = data.puzzles && typeof data.puzzles === 'object' ? data.puzzles : null;
+    let phaseCrateVis = null;
+    if (srcPuzzles) {
+      if (srcPuzzles.fiveEyed && typeof srcPuzzles.fiveEyed === 'object') {
+        const fe = srcPuzzles.fiveEyed;
+        p.fiveEyed.solved = !!fe.solved;
+        if (Array.isArray(fe.rings)) {
+          for (let i = 0; i < 3; i++) {
+            const v = Number(fe.rings[i]);
+            p.fiveEyed.rings[i] = Number.isFinite(v) ? ((Math.round(v) % 4) + 4) % 4 : 0;
+          }
+        }
+        if (fiveEyedResonanceReset) fiveEyedResonanceReset(p.fiveEyed.solved ? 3 : 0);
+      }
+      if (srcPuzzles.solarPrism && typeof srcPuzzles.solarPrism === 'object') {
+        const sp = srcPuzzles.solarPrism;
+        p.solarPrism.solved = !!sp.solved;
+        if (Array.isArray(sp.mirrors)) {
+          for (let i = 0; i < 3; i++) {
+            const v = Number(sp.mirrors[i]);
+            p.solarPrism.mirrors[i] = Number.isFinite(v) ? ((Math.round(v) % 4) + 4) % 4 : 0;
+          }
+        }
+      }
+      p.acousticChimes.solved = false;
+      p.acousticChimes.sequence.length = 0;
+      if (srcPuzzles.acousticChimes && typeof srcPuzzles.acousticChimes === 'object') {
+        const ac = srcPuzzles.acousticChimes;
+        p.acousticChimes.solved = !!ac.solved;
+        if (Array.isArray(ac.sequence)) {
+          for (let i = 0; i < ac.sequence.length && p.acousticChimes.sequence.length < 4; i++) {
+            const n = Number(ac.sequence[i]);
+            if (Number.isFinite(n)) p.acousticChimes.sequence.push(n | 0);
+          }
+        }
+      }
+      if (srcPuzzles.phaseTide && typeof srcPuzzles.phaseTide === 'object') {
+        const pt = srcPuzzles.phaseTide;
+        p.phaseTide.solved = !!pt.solved;
+        if (Number.isFinite(Number(pt.presentWeight))) p.phaseTide.presentWeight = Math.max(0, Number(pt.presentWeight));
+        if (Number.isFinite(Number(pt.memoryWeight))) p.phaseTide.memoryWeight = Math.max(0, Number(pt.memoryWeight));
+        if (Array.isArray(pt.crateVisible)) phaseCrateVis = [!!pt.crateVisible[0], !!pt.crateVisible[1]];
+      }
+    }
+    syncAllPuzzleVisuals(phaseCrateVis);
+    return true;
+  }
+
+  function resetWorldState(options) {
+    const resetGateKeys = !options || options.resetGateKeys !== false;
+    state.bellRung = false;
+    state.finaleCompleted = false;
+    if (resetGateKeys) {
+      state.gateKeys.first = false;
+      state.gateKeys.second = false;
+      state.gateKeys.third = false;
+      state.gateKeys.fourth = false;
+    }
+    for (const k of Object.keys(state.sixthWorldClues)) state.sixthWorldClues[k] = false;
+    const p = state.puzzles;
+    p.fiveEyed.solved = false;
+    p.fiveEyed.rings[0] = 0; p.fiveEyed.rings[1] = 0; p.fiveEyed.rings[2] = 0;
+    if (fiveEyedResonanceReset) fiveEyedResonanceReset(0);
+    p.temporalBridge.active = false;
+    p.temporalBridge.timer = 0;
+    for (let i = 0; i < echoBridges.length; i++) {
+      echoBridges[i].collider.active = false;
+      echoBridges[i].mesh.visible = false;
+    }
+    p.solarPrism.solved = false;
+    p.solarPrism.mirrors[0] = 0; p.solarPrism.mirrors[1] = 0; p.solarPrism.mirrors[2] = 0;
+    p.acousticChimes.solved = false;
+    p.acousticChimes.sequence.length = 0;
+    p.phaseTide.presentWeight = 0;
+    p.phaseTide.memoryWeight = 0;
+    p.phaseTide.solved = false;
+    syncAllPuzzleVisuals([true, true]);
+  }
+
   return {
     group,
     state,
@@ -3816,6 +4023,10 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     update,
     applyPreset,
     getStats,
+    getSaveData,
+    applySaveData,
+    resetWorldState,
+    syncClueVisuals,
     dispose
   };
 }
