@@ -20,7 +20,8 @@ const RIG_MODEL_CONFIG = {
 };
 
 async function resolveModelUrl(key) {
-  const candidates = [`./models/${key}.gltf`, `./models/${key}.glb`];
+  const base = (import.meta.env && import.meta.env.BASE_URL) || './';
+  const candidates = [`${base}models/${key}.gltf`, `${base}models/${key}.glb`];
   for (let i = 0; i < candidates.length; i++) {
     const url = candidates[i];
     try {

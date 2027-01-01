@@ -35,7 +35,8 @@ const CONTROL_GROUPS = Object.freeze([
       Object.freeze({ labelKey: 'controls_move', actions: ['moveForward', 'moveLeft', 'moveBackward', 'moveRight'] }),
       Object.freeze({ labelKey: 'controls_sprint', actions: ['sprint'] }),
       Object.freeze({ labelKey: 'controls_jump', actions: ['jump'] }),
-      Object.freeze({ labelKey: 'controls_crouch', actions: ['crouch'] })
+      Object.freeze({ label: 'الانحناء (Ctrl ضغط)', actions: ['crouch'] }),
+      Object.freeze({ label: 'استدعاء / النزول من البساط السحري: C', actions: Object.freeze([]) })
     ])
   }),
   Object.freeze({
@@ -71,6 +72,22 @@ const CONTROL_GROUPS = Object.freeze([
       Object.freeze({ labelKey: 'controls_pause', actions: ['pause'] }),
       Object.freeze({ labelKey: 'controls_lut', actions: ['lutMood1', 'lutMood2', 'lutMood3', 'lutMood4'] })
     ])
+  })
+]);
+
+// KBS_STORY_INTRO_V1: 3-slide Arabic Story Intro slides (exact narrative copy).
+const INTRO_SLIDES = Object.freeze([
+  Object.freeze({
+    title: 'الممالك الخمس قبل الصمت',
+    body: 'كانت إيلورا وفاريون وزاهير وميرافيل وأركاديا عالماً واحداً ينبض بالذاكرة، إلى أن فرّقها الصمت وأغلق بواباتها.'
+  }),
+  Object.freeze({
+    title: 'استيقاظ نادر',
+    body: 'في قرية الرماد تستيقظ وبحوزتك قلادة الأثر، وإلى جانبك ريان وليان لكشف ما طُمس من الحقيقة.'
+  }),
+  Object.freeze({
+    title: 'بداية الرحلة',
+    body: 'اعبر الممالك الخمس، اجمع شظايا العالم السادس، وافتح البوابة الخامسة نحو أورنور.'
   })
 ]);
 
@@ -161,6 +178,22 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     .kbs-ctrl-note{font-size:11px;color:#b9c6d8;line-height:1.7;margin-top:4px;}
     .kbs-ctrl-compact .kbs-ctrl-row{padding:2px 0;font-size:12px;}
     @keyframes kbs-map-pulse{0%,100%{box-shadow:0 0 12px #ffd97a;}50%{box-shadow:0 0 24px #ffd97a,0 0 36px rgba(255,217,122,.75);}}
+    .kbs-intro{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;direction:rtl;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .4s ease,visibility .4s ease;}
+    .kbs-intro.show{opacity:1;visibility:visible;pointer-events:auto;}
+    .kbs-intro-backdrop{position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(8,14,28,.58) 0%,rgba(4,7,15,.88) 100%);backdrop-filter:blur(3px);}
+    .kbs-intro-card{position:relative;width:min(680px,92vw);padding:34px 38px 28px;text-align:center;border-color:rgba(232,193,103,.55);background:linear-gradient(160deg,rgba(14,22,40,.94),rgba(9,13,25,.96));box-shadow:0 24px 80px rgba(0,0,0,.65),0 0 40px rgba(103,232,249,.08);overflow:hidden;}
+    .kbs-intro-ornament{color:#e8c167;font-size:20px;letter-spacing:10px;margin-bottom:18px;opacity:.9;text-shadow:0 0 14px rgba(232,193,103,.45);}
+    .kbs-intro-body{min-height:170px;transition:opacity .2s ease,transform .2s ease;opacity:1;transform:translateY(0);}
+    .kbs-intro-title{font-size:32px;font-weight:800;color:#f5d98d;margin-bottom:18px;line-height:1.4;text-shadow:0 2px 18px rgba(0,0,0,.5);}
+    .kbs-intro-text{font-size:19px;line-height:2.05;color:#e8eef8;max-width:560px;margin:0 auto;}
+    .kbs-intro-dots{display:flex;justify-content:center;gap:10px;margin:20px 0 16px;}
+    .kbs-intro-dots .dot{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.2);border:1px solid rgba(232,193,103,.4);transition:background .25s ease,box-shadow .25s ease,transform .25s ease;}
+    .kbs-intro-dots .dot.active{background:#7fe6ff;border-color:#7fe6ff;box-shadow:0 0 12px rgba(127,230,255,.85);transform:scale(1.2);}
+    .kbs-intro-actions{display:flex;flex-direction:row;justify-content:center;gap:12px;direction:rtl;}
+    .kbs-intro-btn{display:inline-block;width:auto;min-width:150px;margin:0;padding:11px 24px;font-weight:700;cursor:pointer;}
+    .kbs-intro-btn.primary{background:linear-gradient(180deg,rgba(217,178,106,.28),rgba(217,178,106,.14));border-color:rgba(232,193,103,.7);color:#fff3d6;}
+    .kbs-intro-btn.primary:hover,.kbs-intro-btn.primary:focus{background:linear-gradient(180deg,rgba(232,193,103,.4),rgba(217,178,106,.22));border-color:#7fe6ff;}
+    .kbs-intro-indicator{margin-top:14px;font-size:13px;color:#9fdcff;letter-spacing:2px;direction:ltr;unicode-bidi:isolate;}
   `;
   document.head.appendChild(style);
 
@@ -185,12 +218,43 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
   root.appendChild(modalOverlay);
   const modalCard = modalOverlay.querySelector('#kbs-modal-card');
 
+  // Story Intro overlay (KBS_STORY_INTRO_V1) — dedicated element so other modals stay untouched.
+  const introOverlay = document.createElement('div');
+  introOverlay.className = 'kbs-intro';
+  introOverlay.dir = 'rtl';
+  introOverlay.innerHTML = `
+    <div class="kbs-intro-backdrop"></div>
+    <div class="kbs-panel kbs-intro-card" dir="rtl" role="dialog" aria-modal="true" aria-labelledby="kbs-intro-title">
+      <div class="kbs-intro-ornament">✦ ❖ ✦</div>
+      <div class="kbs-intro-body" id="kbs-intro-body">
+        <div class="kbs-intro-title" id="kbs-intro-title"></div>
+        <div class="kbs-intro-text" id="kbs-intro-text"></div>
+      </div>
+      <div class="kbs-intro-dots" id="kbs-intro-dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="kbs-intro-actions">
+        <button type="button" class="kbs-btn kbs-intro-btn primary" id="kbs-intro-next">التالي</button>
+        <button type="button" class="kbs-btn kbs-intro-btn" id="kbs-intro-skip">تخطي</button>
+      </div>
+      <div class="kbs-intro-indicator" id="kbs-intro-indicator">1 / 3</div>
+    </div>`;
+  root.appendChild(introOverlay);
+  const introBody = introOverlay.querySelector('#kbs-intro-body');
+  const introTitle = introOverlay.querySelector('#kbs-intro-title');
+  const introText = introOverlay.querySelector('#kbs-intro-text');
+  const introIndicator = introOverlay.querySelector('#kbs-intro-indicator');
+  const introNextBtn = introOverlay.querySelector('#kbs-intro-next');
+  const introSkipBtn = introOverlay.querySelector('#kbs-intro-skip');
+  const introDots = introOverlay.querySelectorAll('#kbs-intro-dots .dot');
+  let introFadeTimer = 0;
+
   const state = {
-    mode: 'title', // title | playing | pause | settings | journal | map | controls
+    mode: 'title', // title | playing | pause | settings | journal | map | controls | intro
     sensitivity: 1.0,
     preset: 'high',
     compactControls: false,
-    controlsFrom: 'pause'
+    controlsFrom: 'pause',
+    introSeen: false,
+    introSlide: 0
   };
 
   function hasSave() { try { return !!localStorage.getItem(SAVE_KEY); } catch (_) { return false; } }
@@ -202,6 +266,7 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
         preset: engine.presetName,
         lutMood: engine.lutMood,
         sensitivity: state.sensitivity,
+        introSeen: state.introSeen === true,
         audio: audio.getState(),
         quest: quests.getSaveData(),
         player: {
@@ -254,6 +319,12 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       if (!raw) { if (show) showToast(t('save_empty')); return false; }
       const data = JSON.parse(raw);
       if (!data || typeof data !== 'object') return false;
+      if (engine.playerController && typeof engine.playerController.setCarpetRiding === 'function') {
+        engine.playerController.setCarpetRiding(false);
+      }
+      // Explicit introSeen:false shows intro once on gameplay entry; legacy saves without the flag skip it.
+      state.introSeen = typeof data.introSeen === 'boolean' ? data.introSeen : true;
+      engine.introSeen = state.introSeen;
       if (data.preset) engine.applyPreset(data.preset);
       if (Number.isFinite(data.lutMood)) engine.setLutMood(data.lutMood);
       if (Number.isFinite(data.sensitivity)) state.sensitivity = clamp(data.sensitivity, 0.3, 2.0);
@@ -339,13 +410,84 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     }
   }
 
+  function clearIntroTimer() {
+    if (introFadeTimer) { clearTimeout(introFadeTimer); introFadeTimer = 0; }
+  }
+
+  function applyIntroSlideContent() {
+    const slide = INTRO_SLIDES[state.introSlide] || INTRO_SLIDES[0];
+    introTitle.textContent = slide.title;
+    introText.textContent = slide.body;
+    introIndicator.textContent = (state.introSlide + 1) + ' / ' + INTRO_SLIDES.length;
+    introNextBtn.textContent = state.introSlide === INTRO_SLIDES.length - 1 ? 'ابدأ المغامرة' : 'التالي';
+    for (let i = 0; i < introDots.length; i++) {
+      introDots[i].classList.toggle('active', i === state.introSlide);
+    }
+  }
+
+  function goToIntroSlide(index) {
+    clearIntroTimer();
+    state.introSlide = clamp(index, 0, INTRO_SLIDES.length - 1);
+    introBody.style.opacity = '0';
+    introBody.style.transform = 'translateY(8px)';
+    introFadeTimer = setTimeout(() => {
+      introFadeTimer = 0;
+      if (state.mode !== 'intro') return;
+      applyIntroSlideContent();
+      introBody.style.opacity = '1';
+      introBody.style.transform = 'translateY(0)';
+    }, 200);
+  }
+
+  function openIntro() {
+    clearIntroTimer();
+    state.introSlide = 0;
+    introBody.style.opacity = '1';
+    introBody.style.transform = 'translateY(0)';
+    applyIntroSlideContent();
+    setMode('intro');
+  }
+
+  function closeIntro() {
+    if (state.mode !== 'intro' && state.introSeen === true) return;
+    clearIntroTimer();
+    introBody.style.opacity = '1';
+    introBody.style.transform = 'translateY(0)';
+    state.introSeen = true;
+    engine.introSeen = true;
+    saveGame(false);
+    resumePlay();
+  }
+
+  function advanceIntro() {
+    if (state.mode !== 'intro') return;
+    if (state.introSlide < INTRO_SLIDES.length - 1) {
+      audio.playUi();
+      goToIntroSlide(state.introSlide + 1);
+    } else {
+      if (typeof audio.playResonantChime === 'function') audio.playResonantChime();
+      else audio.playUi();
+      closeIntro();
+    }
+  }
+
+  introNextBtn.onclick = () => { introNextBtn.blur(); advanceIntro(); };
+  introSkipBtn.onclick = () => { introSkipBtn.blur(); if (state.mode === 'intro') { audio.playUi(); closeIntro(); } };
+
   function setMode(mode) {
     state.mode = mode;
     titleOverlay.classList.toggle('show', mode === 'title');
     modalOverlay.classList.toggle('show', mode === 'pause' || mode === 'settings' ||
       mode === 'journal' || mode === 'map' || mode === 'controls' ||
       mode === 'inventory' || mode === 'skills' || mode === 'finale');
+    introOverlay.classList.toggle('show', mode === 'intro');
     engine.setPaused(mode !== 'playing');
+    if (mode === 'intro') {
+      clearIntroTimer();
+      introBody.style.opacity = '1';
+      introBody.style.transform = 'translateY(0)';
+      applyIntroSlideContent();
+    }
     if (mode === 'pause') renderPause();
     if (mode === 'settings') renderSettings();
     if (mode === 'journal') renderJournal();
@@ -370,6 +512,8 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
 
   function startNewGame() {
     quests.reset();
+    state.introSeen = false;
+    engine.introSeen = false;
     // KBS_ARCH_SAVE_V1: Reset world puzzle/clue/key visuals and state cleanly.
     if (engine.architecture && typeof engine.architecture.resetWorldState === 'function') {
       engine.architecture.resetWorldState({ resetGateKeys: true });
@@ -407,13 +551,16 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     }
     if (engine.wayfinding && typeof engine.wayfinding.ping === 'function') engine.wayfinding.ping();
     saveGame(false);
-    resumePlay();
+    openIntro();
   }
 
   function continueGame() {
     const ok = loadGame(true);
-    if (ok) resumePlay();
-    else showToast(t('save_empty'));
+    if (ok) {
+      if (!state.introSeen) openIntro(); else resumePlay();
+    } else {
+      showToast(t('save_empty'));
+    }
   }
 
   function renderPause() {
@@ -430,7 +577,12 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       <button class="kbs-btn" id="ui-title">${t('menu_quit_title')}</button>`;
     modalCard.querySelector('#ui-resume').onclick = () => { audio.playUi(); resumePlay(); };
     modalCard.querySelector('#ui-save').onclick = () => { audio.playUi(); saveGame(true); };
-    modalCard.querySelector('#ui-load').onclick = () => { audio.playUi(); loadGame(true); resumePlay(); };
+    modalCard.querySelector('#ui-load').onclick = () => {
+      audio.playUi();
+      if (loadGame(true)) {
+        if (!state.introSeen) openIntro(); else resumePlay();
+      }
+    };
     modalCard.querySelector('#ui-settings2').onclick = () => { audio.playUi(); setMode('settings'); };
     modalCard.querySelector('#ui-journal').onclick = () => { audio.playUi(); setMode('journal'); };
     modalCard.querySelector('#ui-map').onclick = () => { audio.playUi(); setMode('map'); };
@@ -818,7 +970,8 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       let rowsHtml = '';
       for (let r = 0; r < group.rows.length; r++) {
         const row = group.rows[r];
-        rowsHtml += `<div class="kbs-ctrl-row"><span class="kbs-ctrl-name">${t(row.labelKey)}</span>` +
+        const rowLabel = row.label ? row.label : t(row.labelKey);
+        rowsHtml += `<div class="kbs-ctrl-row"><span class="kbs-ctrl-name">${rowLabel}</span>` +
           `<span class="kbs-ctrl-keys">${formatRowKeys(row, compact)}</span></div>`;
       }
       groupsHtml += `<div class="kbs-ctrl-group"><div class="kbs-ctrl-cat">${t(group.cat)}</div>${rowsHtml}</div>`;
@@ -950,6 +1103,21 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
 
   // Global key handling for menus (capture)
   window.addEventListener('keydown', (e) => {
+    // Story Intro captures Space/Enter (advance) and Escape (skip) and freezes simulation.
+    if (state.mode === 'intro') {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (!e.repeat) { audio.playUi(); closeIntro(); }
+        return;
+      }
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'NumpadEnter') {
+        e.preventDefault();
+        if (!e.repeat) advanceIntro();
+        return;
+      }
+      if (e.code === 'Tab') e.preventDefault();
+      return;
+    }
     if (e.code === 'Escape') {
       if (state.mode === 'playing') {
         if (quests.isActive()) return; // dialogue handles itself / don't pause mid-dialogue
@@ -1033,6 +1201,10 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
   // auto-save timer
   let autosave = 0;
   function update(dt) {
+    if (state.mode === 'playing' && state.introSeen !== true && engine.worldReady && !quests.isActive()) {
+      openIntro();
+      return;
+    }
     if (state.mode === 'playing') {
       autosave += dt;
       if (autosave > 45) { autosave = 0; saveGame(false); }
@@ -1056,6 +1228,7 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     renderInventory,
     renderSkills,
     renderFinale,
+    openIntro,
     openFinale: () => setMode('finale')
   };
 }

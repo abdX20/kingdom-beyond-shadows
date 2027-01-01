@@ -1,5 +1,5 @@
 // ============================================================================
-// src/gameplay/player_controller.js ??? Third-Person Player Controller
+// src/gameplay/player_controller.js — Third-Person Player Controller
 // Fixed-60Hz locomotion, capsule-vs-AABB sliding with step-up and slope limits,
 // buoyancy, spring-arm camera with AABB pull-in, and procedural skiff sailing.
 // Zero per-frame allocations in update loops.
@@ -8,7 +8,7 @@
 // ============================================================================
 
 import * as THREE from 'three';
-import { CAMERA, COMBAT, PHYSICS, WORLD, ACTIONS } from '../core/config.js';
+import { CAMERA, COMBAT, PHYSICS, WORLD, ACTIONS, getKingdomAt } from '../core/config.js';
 import { clamp, lerp } from '../core/math_noise.js';
 import { animateRig, disposeRig, setRigFacing } from './character_rigs.js';
 
@@ -31,6 +31,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   const player = {
     pos: new THREE.Vector3(-1180, 40, -350),
     vel: new THREE.Vector3(),
+    surface: 'grass',
     yaw: 1.9,
     pitch: 0.16,
     onGround: true,
@@ -75,6 +76,9 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     // Miravel skiff
     sailing: false,
     skiff: null,
+    // Magic carpet
+    ridingCarpet: false,
+    carpet: null,
     // rig
     rig: null,
     avatar: null,
@@ -135,8 +139,405 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   wakeR.rotation.z = -0.22;
   skiffGroup.add(wakeL, wakeR);
 
-    function setSailing(active) {
+  // ==========================================================================
+  // KBS_MAGIC_CARPET_V1: Procedural flying carpet with brass steering handlebars,
+  // glowing cyan crystal grips, rune strips, tassels & pooled hover aura.
+  // Local frame: -Z is FRONT (handlebars at -Z), +Y is UP, +X is rider's right.
+  // Zero per-frame geometry/material/Vector3 allocations.
+  // ==========================================================================
+  const carpetGroup = new THREE.Group();
+  carpetGroup.name = 'KBS_MagicCarpet';
+  carpetGroup.rotation.order = 'YXZ';
+  carpetGroup.visible = false;
+  scene.add(carpetGroup);
+  player.carpet = carpetGroup;
+
+  // Woven crimson/indigo rug texture with gold border & medallion (created once).
+  const rugCanvas = document.createElement('canvas');
+  rugCanvas.width = 256;
+  rugCanvas.height = 432;
+  const rctx = rugCanvas.getContext('2d');
+  rctx.fillStyle = '#6e1220';
+  rctx.fillRect(0, 0, 256, 432);
+  // Indigo border band
+  rctx.fillStyle = '#1b2152';
+  rctx.fillRect(12, 12, 232, 408);
+  // Inner crimson field
+  rctx.fillStyle = '#821726';
+  rctx.fillRect(34, 34, 188, 364);
+  // Gold double border lines
+  rctx.strokeStyle = '#e8c167';
+  rctx.lineWidth = 5;
+  rctx.strokeRect(12, 12, 232, 408);
+  rctx.lineWidth = 3;
+  rctx.strokeRect(34, 34, 188, 364);
+  rctx.lineWidth = 2;
+  rctx.strokeStyle = '#f5d98d';
+  rctx.strokeRect(22, 22, 212, 388);
+  // Border diamond motifs (cyan & gold alternating)
+  for (let i = 0; i < 12; i++) {
+    const yy = 34 + i * 33;
+    for (let side = 0; side < 2; side++) {
+      const xx = side === 0 ? 23 : 233;
+      rctx.fillStyle = i % 2 === 0 ? '#67e8f9' : '#e8c167';
+      rctx.beginPath();
+      rctx.moveTo(xx, yy - 6);
+      rctx.lineTo(xx + 5, yy);
+      rctx.lineTo(xx, yy + 6);
+      rctx.lineTo(xx - 5, yy);
+      rctx.closePath();
+      rctx.fill();
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    const xx = 52 + i * 30;
+    for (let side = 0; side < 2; side++) {
+      const yy = side === 0 ? 23 : 409;
+      rctx.fillStyle = i % 2 === 0 ? '#e8c167' : '#67e8f9';
+      rctx.beginPath();
+      rctx.moveTo(xx, yy - 5);
+      rctx.lineTo(xx + 5, yy);
+      rctx.lineTo(xx, yy + 5);
+      rctx.lineTo(xx - 5, yy);
+      rctx.closePath();
+      rctx.fill();
+    }
+  }
+  // Central indigo medallion with 8-point gold star
+  rctx.save();
+  rctx.translate(128, 216);
+  rctx.fillStyle = '#1b2152';
+  rctx.beginPath();
+  rctx.ellipse(0, 0, 66, 104, 0, 0, Math.PI * 2);
+  rctx.fill();
+  rctx.strokeStyle = '#e8c167';
+  rctx.lineWidth = 4;
+  rctx.stroke();
+  rctx.fillStyle = 'rgba(232, 193, 103, 0.22)';
+  rctx.beginPath();
+  rctx.ellipse(0, 0, 50, 82, 0, 0, Math.PI * 2);
+  rctx.fill();
+  rctx.strokeStyle = '#67e8f9';
+  rctx.lineWidth = 2;
+  rctx.stroke();
+  for (let k = 0; k < 2; k++) {
+    rctx.save();
+    rctx.rotate(k * Math.PI * 0.25);
+    rctx.fillStyle = k === 0 ? 'rgba(232, 193, 103, 0.85)' : 'rgba(103, 232, 249, 0.55)';
+    rctx.beginPath();
+    rctx.moveTo(0, -44);
+    rctx.lineTo(22, -22);
+    rctx.lineTo(44, 0);
+    rctx.lineTo(22, 22);
+    rctx.lineTo(0, 44);
+    rctx.lineTo(-22, 22);
+    rctx.lineTo(-44, 0);
+    rctx.lineTo(-22, -22);
+    rctx.closePath();
+    rctx.fill();
+    rctx.restore();
+  }
+  rctx.fillStyle = '#821726';
+  rctx.beginPath();
+  rctx.arc(0, 0, 15, 0, Math.PI * 2);
+  rctx.fill();
+  rctx.strokeStyle = '#f5d98d';
+  rctx.lineWidth = 3;
+  rctx.stroke();
+  rctx.restore();
+  // Small corner arabesque diamonds in field
+  for (let cx = 0; cx < 2; cx++) {
+    for (let cy = 0; cy < 3; cy++) {
+      const px = cx === 0 ? 56 : 200;
+      const py = cy === 0 ? 68 : (cy === 1 ? 216 : 364);
+      rctx.fillStyle = 'rgba(232, 193, 103, 0.75)';
+      rctx.beginPath();
+      rctx.moveTo(px, py - 9);
+      rctx.lineTo(px + 7, py);
+      rctx.lineTo(px, py + 9);
+      rctx.lineTo(px - 7, py);
+      rctx.closePath();
+      rctx.fill();
+    }
+  }
+  const carpetTex = new THREE.CanvasTexture(rugCanvas);
+  carpetTex.colorSpace = THREE.SRGBColorSpace;
+  carpetTex.anisotropy = 4;
+
+  const carpetDeckMat = new THREE.MeshStandardMaterial({
+    map: carpetTex, roughness: 0.78, metalness: 0.08, side: THREE.DoubleSide
+  });
+  const carpetGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xd9ab4f, roughness: 0.28, metalness: 0.84
+  });
+  const carpetBrassMat = new THREE.MeshStandardMaterial({
+    color: 0xc9973f, roughness: 0.32, metalness: 0.88
+  });
+  const carpetUnderMat = new THREE.MeshStandardMaterial({
+    color: 0x241838, roughness: 0.85, metalness: 0.05
+  });
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x8ff8ff, emissive: 0x3ee8ff, emissiveIntensity: 1.8, roughness: 0.15, metalness: 0.12
+  });
+  const cyanRuneMat = new THREE.MeshStandardMaterial({
+    color: 0x6ef4ff, emissive: 0x2ee2ff, emissiveIntensity: 1.4, roughness: 0.3, metalness: 0.2
+  });
+  const goldRuneMat = new THREE.MeshStandardMaterial({
+    color: 0xffd97d, emissive: 0xe8a93c, emissiveIntensity: 0.9, roughness: 0.35, metalness: 0.6
+  });
+
+  // Segmented deck surface (1.55m x 2.6m) for cloth vertex ripple.
+  const deckGeo = new THREE.PlaneGeometry(1.55, 2.6, 12, 20);
+  deckGeo.rotateX(-Math.PI * 0.5);
+  const deckMesh = new THREE.Mesh(deckGeo, carpetDeckMat);
+  deckMesh.castShadow = true;
+  carpetGroup.add(deckMesh);
+  const deckPosAttr = deckGeo.attributes.position;
+  const deckVertCount = deckPosAttr.count;
+
+  const underGeo = new THREE.BoxGeometry(1.56, 0.024, 2.62);
+  const underMesh = new THREE.Mesh(underGeo, carpetUnderMat);
+  underMesh.position.y = -0.022;
+  carpetGroup.add(underMesh);
+
+  // Golden perimeter trim (weighted hem covering cloth edges).
+  const railSideGeo = new THREE.BoxGeometry(0.055, 0.048, 2.62);
+  const railEndGeo = new THREE.BoxGeometry(1.585, 0.048, 0.055);
+  for (let s = -1; s <= 1; s += 2) {
+    const railL = new THREE.Mesh(railSideGeo, carpetGoldMat);
+    railL.position.set(s * 0.765, 0.014, 0);
+    carpetGroup.add(railL);
+    const railE = new THREE.Mesh(railEndGeo, carpetGoldMat);
+    railE.position.set(0, 0.014, s * 1.285);
+    carpetGroup.add(railE);
+  }
+
+  // Inner glowing cyan rune strips + cyan/gold rune glyphs (pooled meshes).
+  const runeStripGeo = new THREE.PlaneGeometry(0.042, 2.12);
+  runeStripGeo.rotateX(-Math.PI * 0.5);
+  for (let s = -1; s <= 1; s += 2) {
+    const strip = new THREE.Mesh(runeStripGeo, cyanRuneMat);
+    strip.position.set(s * 0.62, 0.04, 0);
+    carpetGroup.add(strip);
+  }
+  const runeGlyphs = [];
+  const glyphGeo = new THREE.PlaneGeometry(0.078, 0.078);
+  glyphGeo.rotateX(-Math.PI * 0.5);
+  for (let i = 0; i < 7; i++) {
+    const gz = -0.96 + i * 0.32;
+    const g = new THREE.Mesh(glyphGeo, i % 2 === 0 ? cyanRuneMat : goldRuneMat);
+    g.position.set(i === 3 ? 0 : (i % 2 === 0 ? -0.34 : 0.34), 0.041, gz);
+    g.rotation.y = Math.PI * 0.25;
+    carpetGroup.add(g);
+    runeGlyphs.push(g);
+  }
+
+  // 4 corner tassels on pivots for speed flutter.
+  const tassels = [];
+  const knotGeo = new THREE.SphereGeometry(0.042, 8, 6);
+  const tasselConeGeo = new THREE.CylinderGeometry(0.016, 0.054, 0.24, 8);
+  const tasselCapGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.07, 8);
+  for (let sx = -1; sx <= 1; sx += 2) {
+    for (let sz = -1; sz <= 1; sz += 2) {
+      const tg = new THREE.Group();
+      tg.position.set(sx * 0.8, -0.005, sz * 1.32);
+      const knot = new THREE.Mesh(knotGeo, carpetGoldMat);
+      knot.position.set(0, -0.01, 0);
+      tg.add(knot);
+      const cap = new THREE.Mesh(tasselCapGeo, cyanRuneMat);
+      cap.position.set(sx * 0.035, -0.045, sz * 0.035);
+      cap.rotation.z = sx * 0.48;
+      cap.rotation.x = -sz * 0.32;
+      tg.add(cap);
+      const cone = new THREE.Mesh(tasselConeGeo, carpetGoldMat);
+      cone.position.set(sx * 0.07, -0.12, sz * 0.06);
+      cone.rotation.z = sx * 0.48;
+      cone.rotation.x = -sz * 0.32;
+      tg.add(cone);
+      carpetGroup.add(tg);
+      tassels.push(tg);
+    }
+  }
+
+  // Front brass/gold steering column (مقود) + twin handlebars + cyan crystal grips.
+  const columnBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.045, 14), carpetGoldMat);
+  columnBase.position.set(0, 0.035, -0.9);
+  carpetGroup.add(columnBase);
+
+  const columnTilt = new THREE.Group();
+  columnTilt.position.set(0, 0.05, -0.9);
+  columnTilt.rotation.x = 0.3; // tilt stem gently back toward Nader
+  carpetGroup.add(columnTilt);
+
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.045, 1.12, 12), carpetBrassMat);
+  stem.position.y = 0.56;
+  stem.castShadow = true;
+  columnTilt.add(stem);
+  const collarGeo = new THREE.TorusGeometry(0.045, 0.013, 8, 18);
+  collarGeo.rotateX(Math.PI * 0.5);
+  for (let i = 0; i < 2; i++) {
+    const collar = new THREE.Mesh(collarGeo, carpetGoldMat);
+    collar.position.y = i === 0 ? 0.24 : 0.98;
+    columnTilt.add(collar);
+  }
+  const coreOrb = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), gripMat);
+  coreOrb.position.y = 1.06;
+  columnTilt.add(coreOrb);
+
+  const handlebarPivot = new THREE.Group();
+  handlebarPivot.position.set(0, 1.12, 0);
+  columnTilt.add(handlebarPivot);
+
+  const crossbarGeo = new THREE.CylinderGeometry(0.023, 0.023, 1.08, 10);
+  crossbarGeo.rotateZ(Math.PI * 0.5);
+  const crossbar = new THREE.Mesh(crossbarGeo, carpetBrassMat);
+  crossbar.castShadow = true;
+  handlebarPivot.add(crossbar);
+
+  const crest = new THREE.Mesh(new THREE.OctahedronGeometry(0.06, 0), gripMat);
+  crest.position.set(0, 0.055, 0);
+  handlebarPivot.add(crest);
+
+  const gripGeo = new THREE.CylinderGeometry(0.033, 0.033, 0.24, 6);
+  gripGeo.rotateZ(Math.PI * 0.5);
+  const tipGeo = new THREE.OctahedronGeometry(0.052, 0);
+  const gripRingGeo = new THREE.TorusGeometry(0.036, 0.01, 6, 12);
+  gripRingGeo.rotateY(Math.PI * 0.5);
+  for (let s = -1; s <= 1; s += 2) {
+    const grip = new THREE.Mesh(gripGeo, gripMat);
+    grip.position.set(s * 0.44, 0, 0);
+    handlebarPivot.add(grip);
+    const innerRing = new THREE.Mesh(gripRingGeo, carpetGoldMat);
+    innerRing.position.set(s * 0.32, 0, 0);
+    handlebarPivot.add(innerRing);
+    const outerRing = new THREE.Mesh(gripRingGeo, carpetGoldMat);
+    outerRing.position.set(s * 0.56, 0, 0);
+    handlebarPivot.add(outerRing);
+    const tip = new THREE.Mesh(tipGeo, gripMat);
+    tip.position.set(s * 0.62, 0, 0);
+    tip.scale.set(1.35, 0.85, 0.85);
+    handlebarPivot.add(tip);
+  }
+
+  // Cyan/gold hover aura underneath (static/pooled meshes + soft radial glow).
+  const glowCanvas = document.createElement('canvas');
+  glowCanvas.width = 128;
+  glowCanvas.height = 128;
+  const gctx = glowCanvas.getContext('2d');
+  const grad = gctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+  grad.addColorStop(0.38, 'rgba(160,245,255,0.55)');
+  grad.addColorStop(0.75, 'rgba(90,220,255,0.16)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, 128, 128);
+  const auraGlowTex = new THREE.CanvasTexture(glowCanvas);
+
+  const auraCyanMat = new THREE.MeshBasicMaterial({
+    color: 0x5ff2ff, transparent: true, opacity: 0.5,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+  });
+  const auraGoldMat = new THREE.MeshBasicMaterial({
+    color: 0xffcf6e, transparent: true, opacity: 0.36,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+  });
+  const auraDiscMat = new THREE.MeshBasicMaterial({
+    map: auraGlowTex, color: 0x6eeaff, transparent: true, opacity: 0.45,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+  });
+  const auraRingGeoC = new THREE.RingGeometry(0.92, 1.04, 48);
+  auraRingGeoC.rotateX(-Math.PI * 0.5);
+  const auraRingGeoG = new THREE.RingGeometry(0.92, 1.03, 40);
+  auraRingGeoG.rotateX(-Math.PI * 0.5);
+
+  const auraRingCyan = new THREE.Mesh(auraRingGeoC, auraCyanMat);
+  auraRingCyan.position.y = -0.14;
+  auraRingCyan.scale.set(0.82, 1, 1.32);
+  carpetGroup.add(auraRingCyan);
+  const auraRingGold = new THREE.Mesh(auraRingGeoG, auraGoldMat);
+  auraRingGold.position.y = -0.2;
+  auraRingGold.scale.set(0.66, 1, 1.12);
+  carpetGroup.add(auraRingGold);
+
+  const auraDiscGeo = new THREE.PlaneGeometry(3.4, 4.8);
+  auraDiscGeo.rotateX(-Math.PI * 0.5);
+  const auraDisc = new THREE.Mesh(auraDiscGeo, auraDiscMat);
+  auraDisc.position.y = -0.28;
+  carpetGroup.add(auraDisc);
+
+  const motes = [];
+  const moteGeo = new THREE.SphereGeometry(0.033, 6, 5);
+  const moteCyanMat = new THREE.MeshBasicMaterial({ color: 0x9ff8ff, toneMapped: false });
+  const moteGoldMat = new THREE.MeshBasicMaterial({ color: 0xffdc88, toneMapped: false });
+  for (let i = 0; i < 8; i++) {
+    const m = new THREE.Mesh(moteGeo, i % 2 === 0 ? moteCyanMat : moteGoldMat);
+    carpetGroup.add(m);
+    motes.push(m);
+  }
+
+  const carpetLight = new THREE.PointLight(0x55eaff, 8, 9, 2);
+  carpetLight.position.set(0, -0.45, 0);
+  carpetGroup.add(carpetLight);
+
+  let carpetSpeed = 0;
+  let carpetRoll = 0;
+  let carpetPitchAngle = 0;
+  let carpetSteer = 0;
+  let carpetLiftTimer = 0;
+  let carpetSummonAlt = 0;
+  let carpetPrevYaw = player.yaw;
+  let carpetBob = 0;
+
+  function setCarpetRiding(active) {
+    const next = Boolean(active);
+    if (next && player.sailing) setSailing(false);
+    player.ridingCarpet = next;
+    carpetGroup.visible = next;
+    if (next) {
+      // Cancel combat / dodge / parry / lock-on / crouch cleanly.
+      player.attack = null;
+      player.dodgeTimer = 0;
+      player.parryTimer = 0;
+      player.parryWindow = 0;
+      player.lockOn = false;
+      player.lockTarget = null;
+      player.crouchToggled = false;
+      player.crouching = false;
+      player.crouchBlend = 0;
+      player.height = PHYSICS.playerHeight;
+      player._crouchPrev = false;
+      player._crouchHoldTime = 0;
+      player.inWater = false;
+      player.onGround = false;
+      player.vel.set(0, 0, 0);
+      player.moveSpeed = 0;
+      carpetSpeed = 0;
+      carpetRoll = 0;
+      carpetPitchAngle = 0;
+      carpetSteer = 0;
+      carpetLiftTimer = 1.15;
+      carpetPrevYaw = player.yaw;
+      handlebarPivot.rotation.y = 0;
+      const groundY = terrain.heightAt(player.pos.x, player.pos.z);
+      const surface = Math.max(groundY, WORLD.seaLevel);
+      carpetSummonAlt = Math.max(surface + 1.2, player.feetY);
+      if (player.feetY < surface + 0.08) player.feetY = surface + 0.08;
+      player.pos.y = player.feetY + PHYSICS.eyeHeight;
+      carpetGroup.position.set(player.pos.x, player.feetY, player.pos.z);
+      carpetGroup.rotation.set(0, Math.atan2(-Math.sin(player.yaw), Math.cos(player.yaw)), 0);
+    } else {
+      carpetSpeed = 0;
+      carpetLiftTimer = 0;
+      handlebarPivot.rotation.y = 0;
+      player.vel.set(0, 0, 0);
+      player.moveSpeed = 0;
+    }
+    return player.ridingCarpet;
+  }
+
+  function setSailing(active) {
     player.sailing = Boolean(active);
+    if (player.sailing && player.ridingCarpet) setCarpetRiding(false);
     skiffGroup.visible = player.sailing;
     if (player.sailing) { wakeMat.opacity = 0.35; }
     if (player.sailing) {
@@ -151,6 +552,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function snapToTerrain(x, z) {
+    if (player.ridingCarpet) setCarpetRiding(false);
+    if (player.sailing) setSailing(false);
     const g = terrain.heightAt(x, z);
     player.pos.set(x, g + PHYSICS.eyeHeight, z);
     player.feetY = g;
@@ -163,6 +566,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   function teleportTo(x, z, yaw, overrideY) {
     if (terrain && typeof terrain.prewarmAt === 'function') terrain.prewarmAt(x, z);
     if (player.sailing) setSailing(false);
+    if (player.ridingCarpet) setCarpetRiding(false);
 
     // Cancel transient combat / movement state before landing.
     player.attack = null;
@@ -365,6 +769,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function beginDodge(inputX, inputY) {
+    if (player.ridingCarpet) return false;
     if (player.dodgeTimer > 0 || player.dodgeCooldown > 0 || player.stamina < COMBAT.dodgeCost) return false;
     // KBS_BATCH1_PC_V1: Allow defensive dodge cancel during startup or recovery
     if (player.attack) {
@@ -391,7 +796,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function beginAttack(type) {
-    if (player.attack || player.dodgeTimer > 0 || player.sailing) return false;
+    if (player.attack || player.dodgeTimer > 0 || player.sailing || player.ridingCarpet) return false;
     const heavy = type === 'heavy';
     const cost = heavy ? 28 : 14;
     if (player.stamina < cost) return false;
@@ -414,7 +819,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   }
 
   function beginParry() {
-    if (player.parryTimer > 0 || player.dodgeTimer > 0 || player.sailing) return false;
+    if (player.parryTimer > 0 || player.dodgeTimer > 0 || player.sailing || player.ridingCarpet) return false;
     if (player.attack) {
       if (player.attack.timer >= player.attack.hitEnd || player.attack.timer < player.attack.hitStart) {
         player.attack = null;
@@ -445,7 +850,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     return { hit: true, health: player.health };
   }
 
-  function canInteract() { return player.interactCooldown <= 0 && !player.attack; }
+  function canInteract() { return player.interactCooldown <= 0 && !player.attack && !player.ridingCarpet; }
 
   function consumeInteract() { player.interactCooldown = 0.25; player.pose = 'interact'; }
 
@@ -497,7 +902,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       if (!player._crouchPrev) player._crouchHoldTime = 0;
       player._crouchHoldTime += dt;
     } else if (player._crouchPrev) {
-      if (player._crouchHoldTime < 0.30) player.crouchToggled = !player.crouchToggled;
+      if (player._crouchHoldTime < 0.30 && !player.ridingCarpet) player.crouchToggled = !player.crouchToggled;
       else player.crouchToggled = false;
       player._crouchHoldTime = 0;
     }
@@ -505,7 +910,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     if (player.crouchToggled && !player.inWater && (jumpPressed || (sprintHeld && (moveX !== 0 || moveY !== 0)))) {
       player.crouchToggled = false;
     }
-    let crouchHeld = (crouchInput || player.crouchToggled) && !player.sailing && !player.inWater;
+    let crouchHeld = (crouchInput || player.crouchToggled) && !player.sailing && !player.ridingCarpet && !player.inWater;
     let _kbsCeilingBlocked = false;
     if (!crouchHeld && player.crouching && spatialHash3D && !player.inWater) {
       const standH = PHYSICS.playerHeight;
@@ -531,7 +936,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     player.height = lerp(PHYSICS.playerHeight, PHYSICS.playerHeight * 0.56, player.crouchBlend);
 
     // Lock-on camera orbit
-    if (player.lockOn && player.lockTarget && player.lockTarget.alive !== false) {
+    if (player.lockOn && !player.ridingCarpet && player.lockTarget && player.lockTarget.alive !== false) {
       SCRATCH_LOOK.copy(player.lockTarget.position || player.lockTarget.pos).sub(player.pos);
       SCRATCH_LOOK.y = 0;
       if (SCRATCH_LOOK.lengthSq() > 0.001) {
@@ -551,6 +956,120 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     }
 
     getMoveBasis(SCRATCH_FWD, SCRATCH_RIGHT);
+    if (player.ridingCarpet) {
+      // Smooth yaw steering (A/D) + mouse look heading; D turns right (+yaw).
+      const turnInput = clamp(moveX, -1, 1);
+      player.yaw += turnInput * 1.95 * dt;
+      let dYaw = player.yaw - carpetPrevYaw;
+      dYaw = ((dYaw + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      carpetPrevYaw = player.yaw;
+      const steerSignal = clamp(dYaw / Math.max(dt, 0.001) / 2.4, -1, 1);
+      carpetSteer = lerp(carpetSteer, steerSignal, clamp(dt * 8, 0, 1));
+
+      // Speed: W forward up to 20 m/s, S reverse up to 8 m/s, coast down smoothly.
+      const targetSpeed = moveY > 0.04 ? 20 * clamp(moveY, 0, 1)
+        : (moveY < -0.04 ? -8 * clamp(-moveY, 0, 1) : 0);
+      const accelRate = targetSpeed === 0 ? 9 : (Math.abs(targetSpeed) > Math.abs(carpetSpeed) ? 10.5 : 13);
+      const maxDelta = accelRate * dt;
+      carpetSpeed += clamp(targetSpeed - carpetSpeed, -maxDelta, maxDelta);
+      if (targetSpeed === 0 && Math.abs(carpetSpeed) < 0.02) carpetSpeed = 0;
+
+      const fx = Math.sin(player.yaw);
+      const fz = -Math.cos(player.yaw);
+      player.pos.x = clamp(player.pos.x + fx * carpetSpeed * dt, -WORLD.halfSize + 20, WORLD.halfSize - 20);
+      player.pos.z = clamp(player.pos.z + fz * carpetSpeed * dt, -WORLD.halfSize + 20, WORLD.halfSize - 20);
+
+      // Altitude clamps above ground / sea level; smooth summon lift to ~1.2m.
+      const groundY = terrain.heightAt(player.pos.x, player.pos.z);
+      const minAlt = Math.max(groundY + 1.0, WORLD.seaLevel + 1.2);
+      const maxAlt = Math.max(groundY, WORLD.seaLevel) + 34;
+      const ascend = input.heldAction ? input.heldAction(ACTIONS.jump) : false;
+      const descendKey = input.heldAction
+        ? (input.heldAction(ACTIONS.sprint) || input.heldAction(ACTIONS.crouch))
+        : false;
+      if (ascend || descendKey) {
+        carpetLiftTimer = 0;
+        const vyTarget = (ascend && !descendKey) ? 11.5 : ((descendKey && !ascend) ? -11.5 : 0);
+        player.vel.y = lerp(player.vel.y, vyTarget, clamp(dt * 7.5, 0, 1));
+        player.feetY += player.vel.y * dt;
+      } else if (carpetLiftTimer > 0) {
+        carpetLiftTimer = Math.max(0, carpetLiftTimer - dt);
+        const liftGoal = clamp(Math.max(carpetSummonAlt, minAlt), minAlt, maxAlt);
+        player.feetY = lerp(player.feetY, liftGoal, clamp(dt * 5.0, 0, 1));
+        player.vel.y = 0;
+      } else {
+        player.vel.y *= Math.max(0, 1 - dt * 8);
+      }
+      const activeFloor = carpetLiftTimer > 0
+        ? Math.max(groundY + 0.05, WORLD.seaLevel + 0.08)
+        : minAlt;
+      if (player.feetY < activeFloor) { player.feetY = activeFloor; if (player.vel.y < 0) player.vel.y = 0; }
+      if (player.feetY > maxAlt) { player.feetY = maxAlt; if (player.vel.y > 0) player.vel.y = 0; }
+
+      player.onGround = false;
+      player.inWater = false;
+      player.pos.y = player.feetY + PHYSICS.eyeHeight;
+      player.vel.x = fx * carpetSpeed;
+      player.vel.z = fz * carpetSpeed;
+      player.moveSpeed = Math.abs(carpetSpeed);
+      if (Math.abs(carpetSpeed) > 0.2) {
+        const sgn = carpetSpeed >= 0 ? 1 : -1;
+        player.lastMoveDir.set(fx * sgn, 0, fz * sgn);
+      } else {
+        player.lastMoveDir.set(fx, 0, fz);
+      }
+
+      // Hover bob, banking roll, subtle pitch and handlebar steering rotation.
+      const spdNorm = clamp(Math.abs(carpetSpeed) / 20, 0, 1);
+      carpetBob = Math.sin(player.animTime * 2.6) * 0.05 + Math.sin(player.animTime * 4.3) * 0.018;
+      carpetRoll = lerp(carpetRoll, -carpetSteer * 0.34, clamp(dt * 6, 0, 1));
+      carpetPitchAngle = lerp(carpetPitchAngle, -Math.sign(carpetSpeed) * spdNorm * 0.05, clamp(dt * 5, 0, 1));
+      handlebarPivot.rotation.y = -carpetSteer * 0.52;
+      carpetGroup.position.set(player.pos.x, player.feetY + carpetBob, player.pos.z);
+      carpetGroup.rotation.set(carpetPitchAngle, Math.atan2(-fx, -fz), carpetRoll);
+
+      // Cloth vertex ripple in-place (no buffer allocations).
+      const t = player.animTime;
+      const arr = deckPosAttr.array;
+      for (let i = 0; i < deckVertCount; i++) {
+        const j = i * 3;
+        const vx = arr[j], vz = arr[j + 2];
+        arr[j + 1] = 0.014 + Math.sin(vz * 3.1 - t * 4.4 + vx * 1.4) * 0.014 + Math.sin(vx * 5.2 + t * 2.9) * 0.006;
+      }
+      deckPosAttr.needsUpdate = true;
+      deckGeo.computeVertexNormals();
+
+      // Rune pulse, tassel flutter & pooled aura animation (zero allocations).
+      cyanRuneMat.emissiveIntensity = 1.35 + Math.sin(t * 3.2) * 0.35;
+      gripMat.emissiveIntensity = 1.7 + Math.sin(t * 4.1) * 0.4;
+      for (let i = 0; i < runeGlyphs.length; i++) {
+        const gs = 1 + Math.sin(t * 3.6 + i * 0.9) * 0.14;
+        runeGlyphs[i].scale.set(gs, 1, gs);
+      }
+      for (let i = 0; i < tassels.length; i++) {
+        tassels[i].rotation.x = -spdNorm * 0.38 + Math.sin(t * 4.2 + i * 1.7) * 0.09;
+        tassels[i].rotation.z = Math.cos(t * 3.5 + i) * 0.07;
+      }
+      const pulse = 1 + Math.sin(t * 3.4) * 0.06;
+      auraRingCyan.scale.set(0.82 * pulse, 1, 1.32 * pulse);
+      const goldPulse = 2 - pulse;
+      auraRingGold.scale.set(0.66 * goldPulse, 1, 1.12 * goldPulse);
+      auraCyanMat.opacity = 0.42 + Math.sin(t * 3.4) * 0.14;
+      auraGoldMat.opacity = 0.3 + Math.cos(t * 2.8) * 0.1;
+      auraDiscMat.opacity = 0.42 + spdNorm * 0.22 + Math.sin(t * 3.4) * 0.08;
+      for (let i = 0; i < motes.length; i++) {
+        const ang = t * 1.5 + i * (Math.PI * 2 / motes.length);
+        const m = motes[i];
+        m.position.set(Math.cos(ang) * 0.95, -0.14 + Math.sin(t * 2.8 + i) * 0.1, Math.sin(ang) * 1.5);
+        const ms = 0.75 + Math.sin(t * 5 + i * 1.9) * 0.3;
+        m.scale.set(ms, ms, ms);
+      }
+      carpetLight.intensity = 7 + Math.sin(t * 3.4) * 2;
+
+      resolvePose();
+      updateAvatar(dt);
+      return;
+    }
     if (player.sailing) {
       const spdN = clamp(Math.hypot(player.vel.x, player.vel.z) / Math.max(1, PHYSICS.skiffMaxSpeed), 0, 1);
       wakeMat.opacity = 0.14 + spdN * 0.55;
@@ -670,8 +1189,9 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       player.vel.z *= 0.85;
     }
 
-    // Vertical / buoyancy ??? include walkable bridge/ramp collider tops as floor.
+    // Vertical / buoyancy — include walkable bridge/ramp collider tops as floor.
     let ground = terrain.heightAt(player.pos.x, player.pos.z);
+    let floorSurface = null;
     if (spatialHash3D) {
       const rFloor = player.radius * 0.7;
       const floorList = spatialHash3D.queryBox(
@@ -687,7 +1207,17 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
         const cz = clamp(player.pos.z, c.minZ, c.maxZ);
         const dx = player.pos.x - cx;
         const dz = player.pos.z - cz;
-        if (dx * dx + dz * dz <= rFloor * rFloor) ground = c.maxY;
+        if (dx * dx + dz * dz <= rFloor * rFloor) {
+          ground = c.maxY;
+          const ck = c.kind || '';
+          if (ck === 'miravel_shard_bridge' || ck === 'miravel_shard_dock' ||
+              /wood|dock|plank|deck|timber/i.test(ck)) {
+            floorSurface = 'wood';
+          } else if (!floorSurface &&
+              /stone|marble|plaza|spire|arcadia|temple|ruin|citadel|gate|obelisk/i.test(ck)) {
+            floorSurface = 'stone';
+          }
+        }
       }
     }
     const waterH = WORLD.seaLevel + terrain.gerstnerHeight(player.pos.x, player.pos.z, player.animTime);
@@ -745,11 +1275,18 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     }
     player.pos.y = player.feetY + lerp(PHYSICS.eyeHeight, PHYSICS.playerHeight * 0.56, player.crouchBlend);
     player.moveSpeed = Math.hypot(player.vel.x, player.vel.z);
+    const surfaceKingdom = getKingdomAt(player.pos.x, player.pos.z);
+    const surfaceId = surfaceKingdom ? surfaceKingdom.id : '';
+    player.surface = floorSurface ||
+      (surfaceId === 'varion' ? 'snow'
+        : surfaceId === 'zahir' ? 'sand'
+        : surfaceId === 'arcadia' ? 'stone' : 'grass');
     resolvePose();
     updateAvatar(dt);
   }
 
   function resolvePose() {
+    if (player.ridingCarpet) { player.pose = 'idle'; return; }
     if (player.hurtTimer > 0) { player.pose = 'hit'; return; }
     if (player.attack) { player.pose = player.attack.type === 'heavy' ? 'attack_heavy' : 'attack_light'; return; }
     if (player.dodgeTimer > 0) { player.pose = 'dodge'; return; }
@@ -766,9 +1303,11 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
   function updateAvatar(dt) {
     if (!player.avatar || !player.rig) return;
     dt = clamp(dt || 0, 0, PHYSICS.maxDt);
-    player.avatar.position.set(player.pos.x, player.feetY, player.pos.z);
+    player.avatar.position.set(player.pos.x, player.feetY + (player.ridingCarpet ? carpetBob : 0), player.pos.z);
     let faceYaw;
-    if (player.lockOn && player.lockTarget) {
+    if (player.ridingCarpet) {
+      faceYaw = Math.atan2(Math.sin(player.yaw), -Math.cos(player.yaw));
+    } else if (player.lockOn && player.lockTarget) {
       const tp = player.lockTarget.position || player.lockTarget.pos;
       faceYaw = Math.atan2(tp.x - player.pos.x, tp.z - player.pos.z);
     } else if (player.moveSpeed > 0.4) {
@@ -779,8 +1318,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     setRigFacing(player.rig, faceYaw, dt, 10);
     ANIM_STATE.time = player.animTime;
     ANIM_STATE.pose = player.pose;
-    ANIM_STATE.moveSpeed = player.moveSpeed;
-    ANIM_STATE.grounded = player.onGround || player.sailing;
+    ANIM_STATE.moveSpeed = player.ridingCarpet ? 0 : player.moveSpeed;
+    ANIM_STATE.grounded = player.onGround || player.sailing || player.ridingCarpet;
     ANIM_STATE.inWater = player.inWater;
     ANIM_STATE.attackPhase = player.attack ? player.attack.phase : 0;
     animateRig(player.rig, dt, ANIM_STATE);
@@ -851,7 +1390,7 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     const terrainNow = terrainRef || terrain;
 
     // Auto-clear invalid/out-of-range lock target & smoothly steer camera toward locked enemy
-    if (player.lockOn) {
+    if (player.lockOn && !player.ridingCarpet) {
       const lt = player.lockTarget;
       const tp = lt && (lt.position || lt.pos);
       if (!lt || lt.alive === false || lt.dead || !tp || tp.distanceTo(player.pos) > COMBAT.lockOnRange * 1.35) {
@@ -873,14 +1412,20 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     }
 
     const baseDist = player.desiredCamDist || CAMERA.distance;
-    const targetDist = player.lockOn ? Math.max(CAMERA.minDistance, baseDist * 0.90) : baseDist;
+    const targetDist = player.ridingCarpet
+      ? baseDist + 3.2
+      : (player.lockOn ? Math.max(CAMERA.minDistance, baseDist * 0.90) : baseDist);
     player.camDistance = lerp(player.camDistance, targetDist, clamp(dt * 6, 0, 1));
 
     const cp = Math.cos(player.pitch);
     const sp = Math.sin(player.pitch);
     SCRATCH_FWD.set(Math.sin(player.yaw) * cp, sp, -Math.cos(player.yaw) * cp).normalize();
     SCRATCH_RIGHT.set(Math.cos(player.yaw), 0, Math.sin(player.yaw));
-    SCRATCH_CAM_PIVOT.set(player.pos.x, (player.feetY + CAMERA.height - (player.crouchBlend || 0) * 0.68), player.pos.z);
+    SCRATCH_CAM_PIVOT.set(
+      player.pos.x,
+      player.feetY + CAMERA.height - (player.crouchBlend || 0) * 0.68 + (player.ridingCarpet ? 0.55 : 0),
+      player.pos.z
+    );
     if (player.lockOn && player.lockTarget) {
       const tp = player.lockTarget.position || player.lockTarget.pos;
       SCRATCH_CAM_PIVOT.y = lerp(
@@ -895,7 +1440,8 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
       .addScaledVector(SCRATCH_RIGHT, CAMERA.shoulderOffset);
     SCRATCH_CAM_POS.y += 0.35;
 
-    const minY = terrainNow.heightAt(SCRATCH_CAM_POS.x, SCRATCH_CAM_POS.z) + 1.1;
+    const camGroundY = terrainNow.heightAt(SCRATCH_CAM_POS.x, SCRATCH_CAM_POS.z);
+    const minY = (player.ridingCarpet ? Math.max(camGroundY, WORLD.seaLevel) : camGroundY) + 1.1;
     if (SCRATCH_CAM_POS.y < minY) SCRATCH_CAM_POS.y = minY;
 
     // Pull the spring arm in immediately when a static collider blocks the pivot->camera line.
@@ -968,12 +1514,24 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     hullMat.dispose();
     trimMat.dispose();
     sailMat.dispose();
+    scene.remove(carpetGroup);
+    const geos = new Set();
+    const mats = new Set();
+    carpetGroup.traverse((obj) => {
+      if (obj.geometry) geos.add(obj.geometry);
+      if (obj.material) mats.add(obj.material);
+    });
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
+    carpetTex.dispose();
+    auraGlowTex.dispose();
   }
 
   return {
     player,
     setRig,
     setSailing,
+    setCarpetRiding,
     snapToTerrain,
     teleportTo,
     update,

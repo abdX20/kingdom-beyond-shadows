@@ -451,6 +451,8 @@ export class Engine {
     this.echoActiveRadius = COMBAT.echoRadius;
     this.lutMood = 0;
     this.finaleCompleted = false;
+    this.introSeen = false;
+    this._carpetToggleFrame = -1;
     this._finaleTimer = 0;
     this._finaleClock = 0;
     this.memoryBurstDamageScaled = COMBAT.memoryBurstDamage;
@@ -462,6 +464,8 @@ export class Engine {
     this.quests = null;
     this.menus = null;
     this._footstepAccum = 0;
+    this._lastFootX = 0;
+    this._lastFootZ = 0;
 
     this.input = new InputManager(canvas);
     this.drs = new AutoDRS();
@@ -716,6 +720,8 @@ export class Engine {
     // Start beside Nader's cottage in Ash Village (Elora).
     const startX = -1180, startZ = -350;
     this.playerController.snapToTerrain(startX, startZ);
+    this._lastFootX = this.player.pos.x;
+    this._lastFootZ = this.player.pos.z;
     this.player.yaw = 1.9;
     this.player.pitch = 0.16;
     this.shared.uPlayerPos.value.copy(this.player.pos);
@@ -862,6 +868,7 @@ export class Engine {
       this.hudRoot.appendChild(pill);
       this.interactPill = pill;
       this.interactPillText = pill.querySelector('.kbs-pill-txt');
+      this.interactPillKey = pill.querySelector('span');
     }
     }
 
@@ -902,6 +909,9 @@ export class Engine {
     this.meterGadget.textContent = t(g.nameKey) + (cd > 0.05 ? ' [' + cd.toFixed(1) + 's]' : '');
     this.meterPrompt.textContent = '';
     if (this.interactPill && this.interactPillText) {
+      if (this.interactPillKey) {
+        this.interactPillKey.style.display = (this.playerController && this.playerController.player.ridingCarpet) ? 'none' : '';
+      }
       if (prompt) {
         this.interactPillText.textContent = String(prompt).replace(/^\s*\[?E\]?\s*[-—:]?\s*/i, '');
         this.interactPill.style.opacity = '1';
@@ -927,6 +937,9 @@ export class Engine {
       };
     }
     const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
+    if (this.audio && typeof this.audio.setKingdom === 'function') {
+      this.audio.setKingdom(k ? k.id : 'elora');
+    }
     const pal = this._atmColors[k ? k.id : 'elora'] || this._atmColors.elora;
     const tLerp = 1 - Math.exp(-2.8 * step);
 
@@ -1441,11 +1454,87 @@ export class Engine {
   }
 
   setPaused(paused) {
-    this.paused = !!paused;
+    const next = !!paused;
+    // Swallow keys pressed inside menus / Story Intro so closing never triggers jump/attack.
+    if (this.paused && !next && this.input) this.input.clear();
+    this.paused = next;
     if (this.paused) this.accumulator = 0;
   }
 
+  // KBS_MAGIC_CARPET_V1: Toggle summon / land-only dismount for the Magic Carpet (C).
+  toggleCarpet() {
+    if (!this.worldReady || this.paused || (this.quests && this.quests.isActive())) return false;
+    const pc = this.playerController;
+    const p = this.player;
+    if (!pc || !p || typeof pc.setCarpetRiding !== 'function') return false;
+
+    if (!p.ridingCarpet) {
+      // Summon cancels skiff sailing, combat and lock-on and lifts smoothly above ground/sea.
+      if (p.sailing) pc.setSailing(false);
+      p.lockOn = false;
+      p.lockTarget = null;
+      pc.setCarpetRiding(true);
+      if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
+        this.ai.warpCompanionsTo(p.pos.x, p.pos.z, p.yaw);
+      }
+      this.showToast('تم استدعاء البساط السحري');
+      if (this.audio) {
+        if (typeof this.audio.playCarpet === 'function') this.audio.playCarpet(true);
+        else if (typeof this.audio.playResonantChime === 'function') this.audio.playResonantChime();
+        else if (typeof this.audio.playUi === 'function') this.audio.playUi();
+      }
+      this.hudUpdateAccum = 0.35;
+      return true;
+    }
+
+    // Dismount allowed only above solid land (never over deep/open water).
+    const groundY = this.terrain ? this.terrain.heightAt(p.pos.x, p.pos.z) : -1;
+    if (!(groundY > WORLD.seaLevel + 0.5)) {
+      this.showToast('لا يمكن النزول فوق الماء العميق — توجّه نحو اليابسة');
+      if (this.audio && typeof this.audio.playUi === 'function') this.audio.playUi();
+      return false;
+    }
+    pc.setCarpetRiding(false);
+    pc.snapToTerrain(p.pos.x, p.pos.z);
+    p.onGround = true;
+    p.inWater = false;
+    if (this.ai && typeof this.ai.warpCompanionsTo === 'function') {
+      this.ai.warpCompanionsTo(p.pos.x, p.pos.z, p.yaw);
+    }
+    if (this.audio) {
+      if (typeof this.audio.playCarpet === 'function') this.audio.playCarpet(false);
+      else if (typeof this.audio.playUi === 'function') this.audio.playUi();
+    }
+    this.hudUpdateAccum = 0.35;
+    return true;
+  }
+
+  // Stride-driven surface footsteps (zero per-frame allocations).
+  _updateFootsteps() {
+    const p = this.player;
+    if (!p || !this.audio) return;
+    const moving = p.onGround && !p.inWater && !p.sailing && !p.ridingCarpet && p.moveSpeed > 0.6;
+    if (!moving) {
+      this._footstepAccum = 0;
+      this._lastFootX = p.pos.x;
+      this._lastFootZ = p.pos.z;
+      return;
+    }
+    this._footstepAccum += Math.hypot(p.pos.x - this._lastFootX, p.pos.z - this._lastFootZ);
+    this._lastFootX = p.pos.x;
+    this._lastFootZ = p.pos.z;
+    const sprinting = p.moveSpeed > 5.2;
+    const stride = sprinting ? 2.35 : 1.85;
+    if (this._footstepAccum >= stride) {
+      this._footstepAccum = 0;
+      if (typeof this.audio.playFootstep === 'function') {
+        this.audio.playFootstep(p.surface || 'grass', sprinting);
+      }
+    }
+  }
+
   handleInteract() {
+    if (this.playerController.player.ridingCarpet) return null;
     if (!this.playerController.canInteract()) return null;
     // Disembark / board the Miravel skiff via Captain Tariq or Dana.
     if (this.playerController.player.sailing) {
@@ -1570,6 +1659,7 @@ export class Engine {
   toggleLockOn() {
     if (!this.ai || !this.playerController) return;
     const p = this.player;
+    if (p.ridingCarpet) return;
     const enemies = this.ai.enemies;
     if (p.lockOn) {
       p.lockOn = false;
@@ -1733,7 +1823,7 @@ export class Engine {
     const interactResult = this.input.pressedAction(ACTIONS.interact) ? this.handleInteract() : null;
     // E doubles as Memory-Burst and contextual Interact: burst only when nothing was interacted with.
     const echoPressed = this.input.pressedAction(ACTIONS.echoVision);
-    const burstPressed = this.input.pressedAction(ACTIONS.memoryBurst) && !interactResult;
+    const burstPressed = this.input.pressedAction(ACTIONS.memoryBurst) && !interactResult && !this.playerController.player.ridingCarpet;
     if (echoPressed || burstPressed) {
       const cost = burstPressed ? COMBAT.memoryBurstFocusCost : this.echoFocusCostScaled;
       if (this.echoCooldown > 0 || this.player.focus < cost) {
@@ -1773,10 +1863,18 @@ export class Engine {
       if (this.input.pressedAction(ACTIONS['lutMood' + (i + 1)])) this.setLutMood(i);
     }
     // Gadget activation SFX (1-4 only switch gadgets)
-    for (let i = 0; i < 4; i++) {
-      if (this.input.pressedAction(ACTIONS['gadget' + (i + 1)])) {
-        if (this.audio) this.audio.playGadget(i);
+    if (!this.playerController.player.ridingCarpet) {
+      for (let i = 0; i < 4; i++) {
+        if (this.input.pressedAction(ACTIONS['gadget' + (i + 1)])) {
+          if (this.audio) this.audio.playGadget(i);
+        }
       }
+    }
+
+    // Magic Carpet summon/dismount (C) — at most once per rendered frame across fixed substeps.
+    if (this.input.pressedAction(ACTIONS.carpet) && this._carpetToggleFrame !== this.frameCount) {
+      this._carpetToggleFrame = this.frameCount;
+      this.toggleCarpet();
     }
 
     // Echo Vision spherical wave + interactive grass impulse envelope.
@@ -1799,6 +1897,7 @@ export class Engine {
     const slowFactor = this.combat.getSlowMoFactor();
     const simDt = dt * slowFactor;
     this.playerController.update(simDt, this.input, this.colliderScratch);
+    this._updateFootsteps();
     this.combat.update(simDt, this.input, this.ai ? this.ai.enemies : [], this.simTime);
     if (this.ai) this.ai.update(simDt, this.player, this.input);
 
@@ -1874,19 +1973,21 @@ export class Engine {
       this.meterClues.textContent = `\u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633: ${cCount} / 5`;
     }
 
-    let prompt = this.ai ? this.ai.currentPrompt : '';
-    if (!prompt && this.architecture && !this.playerController.player.sailing) {
+    const onCarpet = !!(this.playerController && this.playerController.player.ridingCarpet);
+    let prompt = (!onCarpet && this.ai) ? this.ai.currentPrompt : '';
+    if (!prompt && this.architecture && !this.playerController.player.sailing && !onCarpet) {
       const interact = this.architecture.peekNearest(
         SCRATCH_INTERACT.set(this.player.pos.x, this.player.feetY + 1.2, this.player.pos.z),
         COMBAT.interactRange
       );
       prompt = this.formatInteractLabel(interact);
     }
-    if (!prompt && this.ai && typeof this.ai.findFacedCompanion === 'function' && !this.playerController.player.sailing) {
+    if (!prompt && this.ai && typeof this.ai.findFacedCompanion === 'function' && !this.playerController.player.sailing && !onCarpet) {
       const comp = this.ai.findFacedCompanion(this.player.pos, this.player.yaw);
       if (comp) prompt = '\u062a\u062d\u062f\u0651\u062b \u0645\u0639 ' + comp.name;
     }
     if (this.playerController && this.playerController.player.sailing) prompt = '\u0625\u0628\u062d\u0627\u0631 [W/S] \u00b7 \u062a\u0648\u062c\u064a\u0647 [A/D] \u00b7 \u0646\u0632\u0648\u0644 [E]';
+    if (onCarpet) prompt = 'البساط السحري: [W/S] حركة · [A/D] توجيه · [Space/Shift] ارتفاع/هبوط · [C] نزول';
     this.updateMeterDOM(prompt);
   }
 
@@ -2005,6 +2106,7 @@ export class Engine {
     if (this.disposed) return;
     this.disposed = true;
     this.stop();
+    if (this.audio && typeof this.audio.dispose === 'function') this.audio.dispose();
     this.input.dispose();
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('pagehide', this._onPageHide);

@@ -1,6 +1,9 @@
 ﻿/* src/audio/procedural_audio.js
- * Procedural Web Audio engine (no external assets).
+ * Procedural Web Audio engine (no external assets, zero network calls).
  * Safe to init/resume on first user gesture.
+ * - Persistent crossfading per-kingdom ambient beds (reused gain/filter/LFO nodes).
+ * - Surface-aware procedural footsteps (wood / snow / sand / stone / grass).
+ * - One-shot SFX chains stop and disconnect themselves cleanly via a shared handler.
  */
 export function createProceduralAudio() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -8,12 +11,19 @@ export function createProceduralAudio() {
   let master = null;
   let musicBus = null;
   let sfxBus = null;
+  let ambienceBus = null;
+  let noiseBuffer = null;
   let muted = false;
   let started = false;
+  let ambienceStarted = false;
   let musicTimer = 0;
   let step = 0;
   let currentKingdom = 'elora';
   let lastFoot = 0;
+
+  // Persistent nodes for the ambient/music beds; disposed only on Engine.dispose().
+  const persistentNodes = [];
+  const ambienceLayers = Object.create(null);
 
   const state = {
     master: 0.72,
@@ -40,6 +50,11 @@ export function createProceduralAudio() {
         musicBus.connect(master);
         sfxBus.connect(master);
         master.connect(ctx.destination);
+        // One shared 2-second white-noise buffer for every burst and ambient bed.
+        const frames = Math.floor(ctx.sampleRate * 2);
+        noiseBuffer = ctx.createBuffer(1, frames, ctx.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
         applyVolumes();
       } catch (_) {
         ctx = null;
@@ -57,6 +72,7 @@ export function createProceduralAudio() {
     master.gain.setTargetAtTime(m, now, 0.05);
     musicBus.gain.setTargetAtTime(state.music, now, 0.08);
     sfxBus.gain.setTargetAtTime(state.sfx, now, 0.05);
+    if (ambienceBus) ambienceBus.gain.setTargetAtTime(muted ? 0 : 0.62, now, 0.08);
   }
 
   async function resume() {
@@ -78,6 +94,23 @@ export function createProceduralAudio() {
   function ready() { return !!ctx && ctx.state === 'running'; }
   function now() { return ctx ? ctx.currentTime : 0; }
 
+  // Shared onended handler: disconnects every node in a finished one-shot chain.
+  // No per-event closures and no lingering Web Audio node references.
+  function onOneShotEnded() {
+    const chain = this._kbsChain;
+    if (!chain) return;
+    for (let i = 0; i < chain.length; i++) {
+      try { chain[i].disconnect(); } catch (_) { /* already disconnected */ }
+    }
+    this._kbsChain = null;
+    this.onended = null;
+  }
+
+  function trackOneShot(source, nodes) {
+    source._kbsChain = nodes;
+    source.onended = onOneShotEnded;
+  }
+
   function envGain(bus, t0, a = 0.01, d = 0.2, peak = 0.2) {
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t0);
@@ -96,33 +129,164 @@ export function createProceduralAudio() {
     if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), t0 + dur);
     if (detune) o.detune.setValueAtTime(detune, t0);
     o.connect(g);
+    trackOneShot(o, [o, g]);
     o.start(t0);
     o.stop(t0 + dur + 0.05);
   }
 
-  function noiseBurst({ t0 = 0, dur = 0.12, gain = 0.08, hp = 400, lp = 6000, bus = sfxBus }) {
-    if (!ctx) return;
-    const n = Math.floor(ctx.sampleRate * dur);
-    const buffer = ctx.createBuffer(1, n, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  function noiseBurst({ t0 = 0, dur = 0.12, gain = 0.08, hp = 400, lp = 6000, q = 0.7, attack = 0.005, bus = sfxBus }) {
+    if (!ctx || !noiseBuffer) return;
     const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    const g = envGain(bus, t0, 0.005, dur, gain);
+    src.buffer = noiseBuffer;
+    const g = envGain(bus, t0, attack, dur, gain);
     const hpf = ctx.createBiquadFilter();
     hpf.type = 'highpass';
     hpf.frequency.setValueAtTime(hp, t0);
+    hpf.Q.value = q;
     const lpf = ctx.createBiquadFilter();
     lpf.type = 'lowpass';
     lpf.frequency.setValueAtTime(lp, t0);
     src.connect(hpf); hpf.connect(lpf); lpf.connect(g);
-    src.start(t0);
-    src.stop(t0 + dur + 0.02);
+    const maxOffset = Math.max(0.01, noiseBuffer.duration - dur - 0.1);
+    const offset = Math.random() * maxOffset;
+    trackOneShot(src, [src, hpf, lpf, g]);
+    src.start(t0, offset);
+    src.stop(t0 + attack + dur + 0.03);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Persistent per-kingdom ambient beds (created once after gesture unlock).
+  // All beds share one looping noise source; setKingdom() only ramps their gains.
+  // Routed through ambienceBus -> musicBus so Music/Master volume and Mute apply.
+  // ---------------------------------------------------------------------------
+  function makeLfo(rate, amount, target) {
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = rate;
+    const depth = ctx.createGain();
+    depth.gain.value = amount;
+    o.connect(depth);
+    depth.connect(target);
+    o.start();
+    persistentNodes.push(o, depth);
+    return o;
+  }
+
+  function makeTone(freq, type, gain, target) {
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.value = freq;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    o.connect(g);
+    g.connect(target);
+    o.start();
+    persistentNodes.push(o, g);
+    return o;
+  }
+
+  function makeNoiseBranch(noiseSrc, out, filters, gainVal) {
+    let node = noiseSrc;
+    let firstFilter = null;
+    for (let i = 0; i < filters.length; i++) {
+      const spec = filters[i];
+      const f = ctx.createBiquadFilter();
+      f.type = spec.type;
+      f.frequency.value = spec.freq;
+      if (spec.q !== undefined) f.Q.value = spec.q;
+      node.connect(f);
+      node = f;
+      if (firstFilter === null) firstFilter = f;
+      persistentNodes.push(f);
+    }
+    const g = ctx.createGain();
+    g.gain.value = gainVal;
+    node.connect(g);
+    g.connect(out);
+    persistentNodes.push(g);
+    return { filter: firstFilter, gain: g };
+  }
+
+  function startAmbience() {
+    if (!ctx || ambienceStarted || !noiseBuffer) return;
+    ambienceStarted = true;
+    ambienceBus = ctx.createGain();
+    ambienceBus.gain.value = muted ? 0 : 0.62;
+    ambienceBus.connect(musicBus);
+    persistentNodes.push(ambienceBus);
+
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuffer;
+    noiseSrc.loop = true;
+    noiseSrc.start();
+    persistentNodes.push(noiseSrc);
+
+    const addLayer = (id, build) => {
+      const out = ctx.createGain();
+      out.gain.value = id === currentKingdom ? 1 : 0;
+      out.connect(ambienceBus);
+      ambienceLayers[id] = out;
+      persistentNodes.push(out);
+      build(out);
+    };
+
+    // Elora: soft forest breeze + faint warm chime harmonic.
+    addLayer('elora', (out) => {
+      const breeze = makeNoiseBranch(noiseSrc, out, [{ type: 'lowpass', freq: 640, q: 0.6 }], 0.055);
+      makeLfo(0.085, 240, breeze.filter.frequency);
+      makeLfo(0.06, 0.018, breeze.gain.gain);
+      const harm = ctx.createGain();
+      harm.gain.value = 0.007;
+      harm.connect(out);
+      persistentNodes.push(harm);
+      makeTone(392.0, 'sine', 1.0, harm);
+      makeTone(587.33, 'sine', 0.55, harm);
+      makeLfo(0.045, 0.004, harm.gain.gain);
+    });
+
+    // Varion: cold whistling high-altitude wind filter + airy hiss.
+    addLayer('varion', (out) => {
+      const wind = makeNoiseBranch(noiseSrc, out, [{ type: 'bandpass', freq: 1050, q: 3.0 }], 0.075);
+      makeLfo(0.13, 520, wind.filter.frequency);
+      makeLfo(0.09, 0.026, wind.gain.gain);
+      makeNoiseBranch(noiseSrc, out, [{ type: 'highpass', freq: 2800, q: 0.7 }], 0.020);
+    });
+
+    // Zahir: dry desert wind + warm low desert fifth drone.
+    addLayer('zahir', (out) => {
+      const desert = makeNoiseBranch(noiseSrc, out, [{ type: 'bandpass', freq: 460, q: 1.15 }], 0.066);
+      makeLfo(0.07, 170, desert.filter.frequency);
+      makeLfo(0.05, 0.022, desert.gain.gain);
+      makeTone(98.0, 'sine', 0.015, out);
+      makeTone(147.0, 'sine', 0.010, out);
+    });
+
+    // Miravel: gentle slow LFO ocean wave swell + low surf rumble.
+    addLayer('miravel', (out) => {
+      const wave = makeNoiseBranch(noiseSrc, out, [{ type: 'lowpass', freq: 900, q: 0.8 }], 0.052);
+      makeLfo(0.10, 420, wave.filter.frequency);
+      makeLfo(0.11, 0.032, wave.gain.gain);
+      makeNoiseBranch(noiseSrc, out, [{ type: 'lowpass', freq: 200, q: 0.7 }], 0.030);
+    });
+
+    // Arcadia: ethereal crystalline harmonic pad + faint high air.
+    addLayer('arcadia', (out) => {
+      const breath = ctx.createGain();
+      breath.gain.value = 0.85;
+      breath.connect(out);
+      persistentNodes.push(breath);
+      makeLfo(0.05, 0.15, breath.gain.gain);
+      makeTone(293.66, 'sine', 0.011, breath);
+      makeTone(440.0, 'triangle', 0.006, breath);
+      makeTone(587.33, 'sine', 0.007, breath);
+      makeTone(880.0, 'sine', 0.0035, breath);
+      makeNoiseBranch(noiseSrc, out, [{ type: 'highpass', freq: 3400, q: 0.7 }], 0.012);
+    });
   }
 
   function startMusic() {
     if (!ctx || musicTimer) return;
-    // Drone layer
+    // Persistent low drone layer.
     const drone = ctx.createOscillator();
     const drone2 = ctx.createOscillator();
     const droneGain = ctx.createGain();
@@ -137,6 +301,9 @@ export function createProceduralAudio() {
     drone.connect(filter); drone2.connect(filter); filter.connect(droneGain); droneGain.connect(musicBus);
     drone.start();
     drone2.start();
+    persistentNodes.push(drone, drone2, filter, droneGain);
+
+    startAmbience();
 
     musicTimer = window.setInterval(() => {
       if (!ctx || ctx.state !== 'running' || muted) return;
@@ -158,7 +325,17 @@ export function createProceduralAudio() {
     }, 1800);
   }
 
-  function setKingdom(id) { if (id && scales[id]) currentKingdom = id; }
+  // Called on kingdom change only (render loop short-circuits when id is unchanged).
+  function setKingdom(id) {
+    if (!id || !scales[id] || id === currentKingdom) return;
+    currentKingdom = id;
+    if (!ctx || !ambienceStarted) return;
+    const now = ctx.currentTime;
+    for (const key in ambienceLayers) {
+      ambienceLayers[key].gain.setTargetAtTime(key === id ? 1 : 0, now, 0.65);
+    }
+  }
+
   function setMaster(v) { state.master = Math.max(0, Math.min(1, v)); applyVolumes(); }
   function setMusic(v) { state.music = Math.max(0, Math.min(1, v)); applyVolumes(); }
   function setSfx(v) { state.sfx = Math.max(0, Math.min(1, v)); applyVolumes(); }
@@ -167,14 +344,63 @@ export function createProceduralAudio() {
   function getState() { return { ...state, muted, ready: !!ctx }; }
 
   function playUi() { if (!ready()) return; const t0 = now(); oscTone({ type: 'triangle', freq: 660, t0, dur: 0.08, gain: 0.06 }); oscTone({ type: 'sine', freq: 990, t0: t0 + 0.02, dur: 0.06, gain: 0.03 }); }
-  function playFootstep(surface = 'stone') {
+
+  // Surface-aware footsteps: wood / snow / sand / stone / grass (default).
+  function playFootstep(surface = 'grass', sprint = false) {
     if (!ready()) return;
     const t0 = now();
-    if (t0 - lastFoot < 0.28) return;
+    if (t0 - lastFoot < (sprint ? 0.19 : 0.28)) return;
     lastFoot = t0;
-    const soft = surface === 'grass' || surface === 'sand';
-    noiseBurst({ t0, dur: soft ? 0.09 : 0.05, gain: soft ? 0.04 : 0.055, hp: soft ? 200 : 500, lp: soft ? 1800 : 3500 });
-    oscTone({ type: 'sine', freq: soft ? 90 : 130, t0, dur: 0.05, gain: 0.02, slideTo: 60 });
+    const jitter = 0.92 + Math.random() * 0.16;
+    const boost = sprint ? 1.18 : 1.0;
+
+    if (surface === 'wood') {
+      // Warm hollow woody knock on Miravel's sea bridge and wooden docks.
+      oscTone({ type: 'triangle', freq: 215 * jitter, t0, dur: 0.095, gain: 0.052 * boost * jitter, slideTo: 138 * jitter });
+      oscTone({ type: 'sine', freq: 430 * jitter, t0: t0 + 0.004, dur: 0.055, gain: 0.022 * boost });
+      noiseBurst({ t0, dur: 0.042, gain: 0.032 * boost, hp: 320, lp: 1900, q: 1.4 });
+    } else if (surface === 'snow') {
+      // Crisp high-passed crunch burst in Varion.
+      noiseBurst({ t0, dur: 0.13, gain: 0.072 * boost * jitter, hp: 2200, lp: 9500, q: 0.9, attack: 0.004 });
+      noiseBurst({ t0: t0 + 0.032, dur: 0.065, gain: 0.026 * boost, hp: 3200, lp: 11000, attack: 0.006 });
+      oscTone({ type: 'sine', freq: 105 * jitter, t0, dur: 0.05, gain: 0.013 * boost, slideTo: 60 });
+    } else if (surface === 'sand') {
+      // Soft filtered rustle/shhh across Zahir's dunes.
+      noiseBurst({ t0, dur: 0.15, gain: 0.052 * boost * jitter, hp: 700, lp: 3000, attack: 0.018 });
+      oscTone({ type: 'sine', freq: 78 * jitter, t0, dur: 0.06, gain: 0.010 * boost, slideTo: 52 });
+    } else if (surface === 'stone') {
+      // Tight resonant tap on Arcadian marble and stone plazas.
+      noiseBurst({ t0, dur: 0.042, gain: 0.042 * boost, hp: 1200, lp: 5200, q: 1.1 });
+      oscTone({ type: 'triangle', freq: 720 * jitter, t0, dur: 0.075, gain: 0.028 * boost * jitter, slideTo: 560 * jitter });
+      oscTone({ type: 'sine', freq: 135 * jitter, t0, dur: 0.05, gain: 0.028 * boost, slideTo: 75 });
+    } else {
+      // Grass / dirt: soft muted thud (Elora & natural terrain default).
+      noiseBurst({ t0, dur: 0.085, gain: 0.042 * boost * jitter, hp: 160, lp: 1400, attack: 0.008 });
+      oscTone({ type: 'sine', freq: 92 * jitter, t0, dur: 0.06, gain: 0.021 * boost * jitter, slideTo: 55 });
+    }
+  }
+
+  // Soft airy whoosh + chime on Magic Carpet summon / dismount.
+  function playCarpet(summoning = true) {
+    if (!ready()) return;
+    const t0 = now();
+    noiseBurst({ t0, dur: 0.42, gain: 0.055, hp: 350, lp: 4200, attack: 0.09 });
+    noiseBurst({ t0: t0 + 0.06, dur: 0.32, gain: 0.022, hp: 1800, lp: 8500, attack: 0.06 });
+    if (summoning) {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      const gains = [0.032, 0.028, 0.024, 0.018];
+      for (let i = 0; i < notes.length; i++) {
+        oscTone({ type: 'sine', freq: notes[i], t0: t0 + i * 0.055, dur: 0.55, gain: gains[i] });
+      }
+      oscTone({ type: 'triangle', freq: 196, t0, dur: 0.55, gain: 0.024, slideTo: 392 });
+    } else {
+      const notes = [783.99, 659.25, 523.25];
+      const gains = [0.028, 0.024, 0.020];
+      for (let i = 0; i < notes.length; i++) {
+        oscTone({ type: 'sine', freq: notes[i], t0: t0 + i * 0.05, dur: 0.42, gain: gains[i] });
+      }
+      oscTone({ type: 'triangle', freq: 392, t0, dur: 0.45, gain: 0.020, slideTo: 196 });
+    }
   }
 
   // Fast, bright blade whoosh for light strikes.
@@ -207,7 +433,7 @@ export function createProceduralAudio() {
     oscTone({ type: 'sine', freq: heavy ? 2960 : 3520, t0: t0 + 0.012, dur: 0.10, gain: 0.022 });
   }
 
-  // Bright metallic resonant chime for Perfect Parry / Perfect Evade.
+  // Bright, crisp metallic resonant ring for Perfect Parry / Perfect Evade.
   function playResonantChime() {
     if (!ready()) return;
     const t0 = now();
@@ -216,12 +442,16 @@ export function createProceduralAudio() {
     for (let i = 0; i < partials.length; i++) {
       oscTone({ type: 'sine', freq: partials[i], t0: t0 + i * 0.006, dur: 0.70 - i * 0.08, gain: gains[i] });
     }
+    // Crisper inharmonic steel strike + sharp high-band transient.
+    oscTone({ type: 'triangle', freq: 2816, t0: t0 + 0.002, dur: 0.18, gain: 0.032, slideTo: 2640 });
+    oscTone({ type: 'sine', freq: 4224, t0: t0 + 0.004, dur: 0.12, gain: 0.018 });
     oscTone({ type: 'triangle', freq: 660, t0, dur: 0.42, gain: 0.03 });
-    noiseBurst({ t0, dur: 0.05, gain: 0.05, hp: 2400, lp: 9000 });
+    noiseBurst({ t0, dur: 0.035, gain: 0.055, hp: 3800, lp: 11000, q: 1.2 });
   }
 
   function playSword() { playLightWhoosh(); }
   function playParry() { playResonantChime(); }
+  function playPerfectParry() { playResonantChime(); }
   function playHit() { playImpact(false); }
   function playDodge() {
     if (!ready()) return;
@@ -250,10 +480,26 @@ export function createProceduralAudio() {
   }
   function playQuest() { if (!ready()) return; const t0 = now(); [392, 523.25, 659.25].forEach((f, i) => oscTone({ type: 'sine', freq: f, t0: t0 + i * 0.09, dur: 0.28, gain: 0.05 })); }
 
+  function dispose() {
+    if (musicTimer) { window.clearInterval(musicTimer); musicTimer = 0; }
+    for (let i = 0; i < persistentNodes.length; i++) {
+      try { persistentNodes[i].stop(); } catch (_) { /* Gain/Filter has no stop */ }
+      try { persistentNodes[i].disconnect(); } catch (_) { /* already disconnected */ }
+    }
+    persistentNodes.length = 0;
+    for (const key in ambienceLayers) delete ambienceLayers[key];
+    if (ctx) { try { ctx.close(); } catch (_) { /* context already closed */ } }
+    ctx = null;
+    noiseBuffer = null;
+    ambienceBus = null;
+    started = false;
+    ambienceStarted = false;
+  }
+
   return {
-    resume, unlock, ensure, ready, setKingdom,
+    resume, unlock, ensure, ready, setKingdom, dispose,
     setMaster, setMusic, setSfx, toggleMute, isMuted, getState,
-    playUi, playFootstep, playLightWhoosh, playHeavyWhoosh, playImpact, playResonantChime,
-    playSword, playParry, playHit, playDodge, playGadget, playEcho, playFastTravel, playQuest
+    playUi, playFootstep, playCarpet, playLightWhoosh, playHeavyWhoosh, playImpact, playResonantChime,
+    playSword, playParry, playPerfectParry, playHit, playDodge, playGadget, playEcho, playFastTravel, playQuest
   };
 }

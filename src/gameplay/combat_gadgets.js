@@ -377,6 +377,7 @@ export function createCombatAndGadgets({
   }
 
   function useEquipped() {
+    if (player.ridingCarpet) return false;
     switch (state.equipped) {
       case 0: return useLantern();
       case 1: return useGrapple();
@@ -596,20 +597,27 @@ export function createCombatAndGadgets({
       state.cooldowns[i] = Math.max(0, state.cooldowns[i] - dt);
     }
 
-    // Gadget hotkeys
-    if (input.pressedAction?.(ACTIONS.gadget1)) equip(0);
-    if (input.pressedAction?.(ACTIONS.gadget2)) equip(1);
-    if (input.pressedAction?.(ACTIONS.gadget3)) equip(2);
-    if (input.pressedAction?.(ACTIONS.gadget4)) equip(3);
-    const heavyPressed = input.pressedAction?.(ACTIONS.heavyAttack) || false;
-    if (input.pressedAction?.(ACTIONS.useGadget) && !heavyPressed) useEquipped();
+    // Gadget hotkeys & combat inputs are disabled while riding the Magic Carpet.
+    if (player.ridingCarpet) {
+      if (state.grapple.active) {
+        state.grapple.active = false;
+        grappleLine.visible = false;
+      }
+    } else {
+      if (input.pressedAction?.(ACTIONS.gadget1)) equip(0);
+      if (input.pressedAction?.(ACTIONS.gadget2)) equip(1);
+      if (input.pressedAction?.(ACTIONS.gadget3)) equip(2);
+      if (input.pressedAction?.(ACTIONS.gadget4)) equip(3);
+      const heavyPressed = input.pressedAction?.(ACTIONS.heavyAttack) || false;
+      if (input.pressedAction?.(ACTIONS.useGadget) && !heavyPressed) useEquipped();
 
-    // Combat inputs
-    if (input.pressedAction?.(ACTIONS.lightAttack)) tryLightAttack(enemies);
-    if (heavyPressed) tryHeavyAttack(enemies);
-    if (input.pressedAction?.(ACTIONS.parry)) tryParry();
-    // Dedicated Dodge key (F); ShiftLeft/ShiftRight are strictly smooth sprint.
-    if (input.pressedAction?.(ACTIONS.dodge)) tryDodge(input);
+      // Combat inputs
+      if (input.pressedAction?.(ACTIONS.lightAttack)) tryLightAttack(enemies);
+      if (heavyPressed) tryHeavyAttack(enemies);
+      if (input.pressedAction?.(ACTIONS.parry)) tryParry();
+      // Dedicated Dodge key (F); ShiftLeft/ShiftRight are strictly smooth sprint.
+      if (input.pressedAction?.(ACTIONS.dodge)) tryDodge(input);
+    }
 
     // Grapple pull
     if (state.grapple.active) {
