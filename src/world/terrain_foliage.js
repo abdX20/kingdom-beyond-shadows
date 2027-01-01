@@ -1091,7 +1091,8 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
   let customTreeParts = null;
 
   // Reusable typed buffers: zero Matrix4.clone() or array growth per blade/tree.
-  const MAX_GRASS_BLADES = 1400;
+  // KBS_BATCH2_GRASS_V1
+  const MAX_GRASS_BLADES = 1900;
   const MAX_TREE_INSTANCES = 48;
   const GRASS_MATRIX_BUFFER = new Float32Array(MAX_GRASS_BLADES * 16);
   const GRASS_BLADE_BUFFER = new Float32Array(MAX_GRASS_BLADES * 3);
@@ -1154,7 +1155,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
     }
     const center = chunkCenter(chunk.cx, chunk.cz);
     const rng = new PRNG((seed ^ (chunk.cx * 73856093) ^ (chunk.cz * 19349663)) >>> 0);
-    const targetGrass = Math.min(MAX_GRASS_BLADES, Math.round(1100 * grassDensity));
+    const targetGrass = Math.min(MAX_GRASS_BLADES, Math.round(1650 * grassDensity));
     let grassCount = 0;
 
     for (let i = 0; i < targetGrass; i++) {
@@ -1162,6 +1163,7 @@ export function createTerrainSystem({ scene, renderer, preset, textures, shared,
       const z = center.z + rng.range(-WORLD.chunkSize * 0.5, WORLD.chunkSize * 0.5);
       const h = heightAt(x, z);
       if (h < WORLD.seaLevel + 0.4) continue;
+      if (roadMaskAt(x, z) > 0.46) continue;
       const b = biomeWeightsAt(x, z);
       const density = b[0] * 1.0 + b[1] * 0.24 + b[2] * 0.07 + b[3] * 0.30 + b[4] * 0.16;
       if (rng.next() > density) continue;

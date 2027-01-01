@@ -57,6 +57,15 @@ const QUESTS = Object.freeze([
     objKey: 'obj_confront_silence',
     kind: 'talk',
     targetId: 'oren_chamber',
+    next: 'q_fifth_gate'
+  },
+  // KBS_BATCH3_QUESTS_V1: Climax objective in Arcadia after Varion
+  {
+    id: 'q_fifth_gate',
+    titleKey: 'q_mq39_title',
+    objText: '\u062a\u0648\u062c\u0651\u0647 \u0625\u0644\u0649 \u0628\u0631\u062c \u0627\u0644\u0642\u0644\u0628 \u0641\u064a \u0623\u0631\u0643\u0627\u062f\u064a\u0627 \u0648\u062a\u0641\u0627\u0639\u0644 \u0645\u0639 \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u062e\u0627\u0645\u0633\u0629.',
+    kind: 'talk',
+    targetId: 'fifth_gate',
     next: null
   }
 ]);
@@ -84,7 +93,8 @@ const TARGET_INFO = Object.freeze({
   abu_salim: { nameKey: 'target_abu_salim', x: -1148, z: -256.4 },
   five_eyed_portal: { nameKey: 'target_five_eyed_portal', x: -610, z: -150 },
   oren_chamber: { nameKey: 'target_oren_chamber', x: 622, z: -1284.8 },
-  q_cave: { nameKey: 'target_eastern_cave', x: -610, z: -150 }
+  q_cave: { nameKey: 'target_eastern_cave', x: -610, z: -150 },
+  fifth_gate: { nameKey: 'q_mq39_title', x: 100, z: -101 }
 });
 
 const DIALOGUES = {
@@ -139,6 +149,68 @@ const DIALOGUES = {
 
 // KBS_SILENCE_FIX_V1: allow both 'oren_chamber' and 'char_silence' IDs to open the Silence dialogue
 if (!DIALOGUES.char_silence && DIALOGUES.oren_chamber) DIALOGUES.char_silence = DIALOGUES.oren_chamber;
+Object.assign(DIALOGUES, {
+  sage_idris: {
+    speakerKey: 'char_idris',
+    start: 'i1',
+    nodes: {
+      i1: { text: '\u0623\u0647\u0644\u0627\u064b \u0628\u0643 \u0641\u064a \u0645\u0643\u062a\u0628\u0629 \u0627\u0644\u0630\u0643\u0631\u064a\u0627\u062a \u064a\u0627 \u0646\u0627\u062f\u0631. \u0643\u0644 \u0631\u0641\u0651 \u0647\u0646\u0627 \u064a\u062d\u0641\u0638 \u0635\u062f\u0649 \u0645\u0645\u0644\u0643\u0629 \u0645\u0646\u0633\u064a\u0651\u0629.', next: 'i2' },
+      i2: {
+        text: '\u0627\u0628\u062d\u062b \u0639\u0646 \u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 \u0627\u0644\u062e\u0645\u0633 \u0627\u0644\u0645\u062e\u0641\u064a\u0629 \u0628\u064a\u0646 \u0627\u0644\u0645\u0645\u0627\u0644\u0643\u060c \u0641\u0627\u062c\u062a\u0645\u0627\u0639\u0647\u0627 \u064a\u0643\u0634\u0641 \u0627\u0644\u062d\u0642\u064a\u0642\u0629 \u0627\u0644\u0643\u0627\u0645\u0644\u0629.',
+        choices: [{ text: '\u0641\u0647\u0645\u062a\u060c \u0633\u0623\u062c\u0645\u0639 \u0627\u0644\u0634\u0638\u0627\u064a\u0627 \u0645\u0646 \u0627\u0644\u0645\u0645\u0627\u0644\u0643.', next: 'i3' }]
+      },
+      i3: { text: '\u0644\u0627 \u062a\u0646\u0633\u064e \u0627\u0633\u062a\u062e\u062f\u0627\u0645 \u0628\u0635\u064a\u0631\u0629 \u0627\u0644\u0623\u062b\u0631 (V) \u0639\u0646\u062f \u0627\u0644\u062c\u062f\u0631\u0627\u0646 \u0648\u0627\u0644\u0623\u062c\u0631\u0627\u0633 \u0627\u0644\u0635\u0627\u0645\u062a\u0629.', end: true }
+    }
+  },
+  burhan: {
+    speakerKey: 'char_burhan',
+    start: 'b1',
+    nodes: {
+      b1: { text: '\u0627\u0644\u062c\u0644\u064a\u062f \u0641\u064a \u0641\u0627\u0631\u064a\u0648\u0646 \u0644\u0627 \u064a\u0631\u062d\u0645\u060c \u0644\u0643\u0646 \u0646\u0627\u0631 \u0647\u0630\u0627 \u0627\u0644\u0645\u0648\u0642\u062f \u0635\u0645\u062f\u062a \u0645\u0646\u0630 \u0633\u0642\u0648\u0637 \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u062b\u0627\u0646\u064a\u0629.', next: 'b2' },
+      b2: {
+        text: '\u0641\u064a \u0633\u0627\u062d\u0629 \u0642\u0644\u0639\u0629 \u0627\u0644\u062d\u0631\u0627\u0633 \u062e\u0645\u0633\u0629 \u0623\u062c\u0631\u0627\u0633 \u0631\u0646\u0651\u0627\u0646\u0629\u061b \u0627\u0642\u0631\u0639\u0647\u0627 \u0628\u0627\u0644\u062a\u0631\u062a\u064a\u0628: \u0627\u0644\u062b\u0627\u0644\u062b \u2190 \u0627\u0644\u0623\u0648\u0644 \u2190 \u0627\u0644\u062e\u0627\u0645\u0633 \u2190 \u0627\u0644\u062b\u0627\u0646\u064a.',
+        choices: [{ text: '\u0634\u0643\u0631\u0627\u064b \u064a\u0627 \u0628\u0631\u0647\u0627\u0646\u060c \u0633\u0623\u062c\u0631\u0651\u0628 \u0627\u0644\u0623\u062c\u0631\u0627\u0633.', next: 'b3' }]
+      },
+      b3: { text: '\u0648\u0627\u062d\u0630\u0631 \u0645\u0646 \u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a \u0641\u064a \u0642\u0644\u0628 \u0627\u0644\u0633\u0627\u062d\u0629 \u2014 \u0631\u0627\u0642\u0628 \u062d\u0644\u0642\u0629 \u0627\u0644\u062a\u062d\u0630\u064a\u0631 \u0648\u0635\u062f\u0651 \u0636\u0631\u0628\u062a\u0647 \u0628\u0640 Q.', end: true }
+    }
+  },
+  karim_observatory: {
+    speakerKey: 'char_karim',
+    start: 'k1',
+    nodes: {
+      k1: { text: '\u0627\u0644\u0631\u0645\u0627\u0644 \u0641\u064a \u0632\u0627\u0647\u064a\u0631 \u062a\u062e\u0641\u064a \u0645\u062f\u064a\u0646\u0629 \u0643\u0627\u0645\u0644\u0629 \u062a\u062d\u062a \u0627\u0644\u0643\u062b\u0628\u0627\u0646\u060c \u0648\u0627\u0644\u0645\u0631\u0627\u064a\u0627 \u0627\u0644\u0634\u0645\u0633\u064a\u0629 \u0647\u064a \u0645\u0641\u062a\u0627\u062d\u0647\u0627.', next: 'k2' },
+      k2: {
+        text: '\u0623\u062f\u0650\u0631 \u0645\u0631\u0627\u064a\u0627 \u0627\u0644\u0645\u062f\u064a\u0646\u0629 \u0627\u0644\u063a\u0627\u0631\u0642\u0629 \u062d\u062a\u0649 \u062a\u0644\u062a\u0642\u064a \u0627\u0644\u0623\u0634\u0639\u0629 \u0648\u062a\u0641\u062a\u062d \u0644\u0643 \u0645\u0641\u062a\u0627\u062d \u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u062b\u0627\u0644\u062b\u0629.',
+        choices: [{ text: '\u0633\u0623\u062a\u0648\u062c\u0647 \u0644\u0644\u0645\u062f\u064a\u0646\u0629 \u0627\u0644\u063a\u0627\u0631\u0642\u0629 \u0627\u0644\u0622\u0646.', next: 'k3' }]
+      },
+      k3: { text: '\u0646\u062c\u0648\u0645 \u0627\u0644\u0635\u062d\u0631\u0627\u0621 \u062a\u0631\u0627\u0641\u0642 \u062e\u0637\u0627\u0643 \u064a\u0627 \u0646\u0627\u062f\u0631.', end: true }
+    }
+  },
+  dana_loft: {
+    speakerKey: 'char_dana',
+    start: 'd1',
+    nodes: {
+      d1: { text: '\u0645\u064a\u0646\u0627\u0621 \u0627\u0644\u0644\u0647\u0628 \u0627\u0644\u0623\u0632\u0631\u0642 \u0647\u0648 \u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u0628\u062d\u0631 \u0627\u0644\u0645\u0641\u062a\u0648\u062d\u061b \u062a\u062d\u062f\u0651\u062b \u0645\u0639 \u0627\u0644\u0642\u0628\u0637\u0627\u0646 \u0637\u0627\u0631\u0642 \u0644\u0644\u0625\u0628\u062d\u0627\u0631 \u0628\u0642\u0627\u0631\u0628\u0647.', next: 'd2' },
+      d2: {
+        text: '\u0648\u0627\u0644\u0633\u0641\u064a\u0646\u0629 \u0627\u0644\u062a\u064a \u0644\u0627 \u062a\u063a\u0631\u0642 \u064a\u0631\u0628\u0637\u0647\u0627 \u0628\u0627\u0644\u0645\u064a\u0646\u0627\u0621 \u062c\u0633\u0631 \u062e\u0634\u0628\u064a \u0645\u0636\u0627\u0621 \u0628\u0627\u0644\u0641\u0648\u0627\u0646\u064a\u0633 \u0627\u0644\u0632\u0631\u0642\u0627\u0621.',
+        choices: [{ text: '\u0631\u0627\u0626\u0639\u060c \u0633\u0623\u0633\u062a\u0643\u0634\u0641 \u0627\u0644\u0645\u064a\u0646\u0627\u0621 \u0648\u0627\u0644\u0633\u0641\u064a\u0646\u0629.', next: 'd3' }]
+      },
+      d3: { text: '\u0631\u064a\u0627\u062d \u0645\u064a\u0631\u0627\u0641\u064a\u0644 \u062a\u0643\u0648\u0646 \u0644\u0635\u0627\u0644\u062d\u0643.', end: true }
+    }
+  },
+  fifth_gate: {
+    speaker: '\u0627\u0644\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u062e\u0627\u0645\u0633\u0629 \u2014 \u0623\u0631\u0643\u0627\u062f\u064a\u0627',
+    start: 'fg1',
+    nodes: {
+      fg1: { text: '\u062a\u062a\u0631\u062f\u0651\u062f \u0623\u0635\u062f\u0627\u0621 \u0627\u0644\u0645\u0645\u0627\u0644\u0643 \u0627\u0644\u062e\u0645\u0633 \u0639\u0628\u0631 \u0627\u0644\u0631\u062e\u0627\u0645 \u0627\u0644\u0645\u0636\u064a\u0621\u060c \u0648\u062a\u0646\u0641\u062a\u062d \u0623\u0645\u0627\u0645\u0643 \u0639\u062a\u0628\u0629 \u0623\u0648\u0631\u0646\u0648\u0631.', next: 'fg2' },
+      fg2: {
+        text: '\u0644\u0642\u062f \u0623\u062b\u0628\u062a\u0651 \u062c\u062f\u0627\u0631\u062a\u0643 \u064a\u0627 \u0646\u0627\u062f\u0631. \u0627\u0644\u0645\u0645\u0627\u0644\u0643 \u0643\u0644\u0647\u0627 \u0645\u0641\u062a\u0648\u062d\u0629 \u0623\u0645\u0627\u0645\u0643 \u0644\u0644\u0627\u0633\u062a\u0643\u0634\u0627\u0641 \u0648\u062c\u0645\u0639 \u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633.',
+        choices: [{ text: '\u0639\u0628\u0648\u0631 \u0627\u0644\u0635\u062f\u0649 \u0648\u0645\u0648\u0627\u0635\u0644\u0629 \u0627\u0644\u0627\u0633\u062a\u0643\u0634\u0627\u0641', next: 'fg3', questAdvance: 'q_fifth_gate' }]
+      },
+      fg3: { text: '\u0623\u0635\u0628\u062d \u0627\u0644\u0623\u0641\u0642 \u0645\u0641\u062a\u0648\u062d\u0627\u064b \u0628\u064a\u0646 \u0627\u0644\u0638\u0644\u0627\u0644 \u0648\u0627\u0644\u0646\u0648\u0631.', end: true, questAdvance: 'q_fifth_gate' }
+    }
+  }
+});
 
 export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
   const overlay = document.createElement('div');
@@ -193,7 +265,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     const q = currentQuest();
     if (!q) { objective.style.display = 'none'; return; }
     objective.style.display = 'block';
-    objectiveText.textContent = t('hud_active_quest') + ': ' + t(q.titleKey) + ' — ' + t(q.objKey);
+    objectiveText.textContent = t('hud_active_quest') + ': ' + t(q.titleKey) + ' \u2014 ' + (q.objText || t(q.objKey));
     objectiveHints.textContent = t('hud_key_hints');
   }
 
@@ -252,12 +324,12 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     const node = d.nodes[nodeId];
     if (!node) return closeDialogue();
     state.nodeId = nodeId;
-    state.fullText = t(node.textKey);
+    state.fullText = node.text || t(node.textKey);
     state.shownChars = 0;
     state.typeTimer = 0;
     state.choices = Array.isArray(node.choices) ? node.choices : [];
     state.selected = 0;
-    speakerEl.textContent = t(d.speakerKey);
+    speakerEl.textContent = d.speaker || t(d.speakerKey);
     hintEl.textContent = state.choices.length ? t('dlg_hint_choice') : t('dlg_hint_advance');
     renderChoices();
     renderText();
@@ -278,7 +350,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
       btn.dir = 'rtl';
       const selected = i === state.selected;
       btn.style.cssText = 'text-align:right;padding:10px 12px;border-radius:10px;border:1px solid ' + (selected ? 'rgba(127,230,255,.85)' : 'rgba(217,178,106,.28)') + ';background:' + (selected ? 'rgba(40,70,100,.65)' : 'rgba(255,255,255,.04)') + ';color:#f2e7cf;font:15px Cairo,Tahoma,sans-serif;cursor:pointer;';
-      btn.textContent = (i + 1) + '. ' + t(c.textKey);
+      btn.textContent = (i + 1) + '. ' + (c.text || t(c.textKey));
       btn.addEventListener('click', (e) => { e.preventDefault(); state.selected = i; chooseCurrent(); });
       btn.addEventListener('mouseenter', () => { state.selected = i; renderChoices(); });
       choicesEl.appendChild(btn);
@@ -309,7 +381,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     if (node.questAdvance) tryAdvance(node.questAdvance);
     if (node.echo && !state.echoes[node.echo.id]) {
       state.echoes[node.echo.id] = node.echo;
-      showToast(t('hud_codex_unlocked', { title: t(node.echo.titleKey) }));
+      showToast(t('hud_codex_unlocked', { title: node.echo.title || t(node.echo.titleKey) }));
       if (audio) audio.playQuest();
     }
     closeDialogue();
@@ -353,7 +425,7 @@ export function createQuestDialogueSystem({ onToast, onSaveRequest, audio }) {
     state.questIndex = Math.min(QUESTS.length, state.questIndex + 1);
     showToast(t('hud_quest_completed', { title: t(q.titleKey) }));
     const next = currentQuest();
-    if (next) showToast(t('hud_quest_updated', { objective: t(next.objKey) }));
+    if (next) showToast(t('hud_quest_updated', { objective: next.objText || t(next.objKey) }));
     syncObjective();
     if (audio) audio.playQuest();
     if (onSaveRequest) onSaveRequest('quest');

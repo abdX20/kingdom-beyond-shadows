@@ -1983,7 +1983,7 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
         silenceHalo.rotation.x = Math.PI * 0.28 + Math.sin(time * 1.2) * 0.18;
       });
     }
-    addInteractable('oren_chamber', 'char_silence', cx - 18, cg + 2.0, cz - 4.8, 5.2,
+    addInteractable('oren_chamber', 'char_silence', cx - 18, cg + 2.0, cz - 4.8, 6.8,
       () => ({ type: 'npc', id: 'oren_chamber' }));
 
     // Acoustic Bell & Chime Sequence (Puzzle Archetype 4) in the Citadel.
@@ -2984,15 +2984,24 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
     }
   }
 
+  // KBS_INTERACT_REACH_V1: Horizontal reach + vertical tolerance so overhead bells & tall gates respond to [E]
   function findNearest(playerPos, range) {
     let best = null;
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     for (let i = 0; i < interactables.length; i++) {
       const item = interactables[i];
-      const d = item.position.distanceTo(playerPos);
-      if (d <= Math.max(range, item.radius) && d < bestDist) {
-        bestDist = d;
-        best = item;
+      const dx = item.position.x - playerPos.x;
+      const dz = item.position.z - playerPos.z;
+      const dy = Math.abs(item.position.y - playerPos.y);
+      const horiz = Math.hypot(dx, dz);
+      const maxVert = (item.id && item.id.startsWith('ship_')) ? 3.2 : 5.6;
+      const reach = Math.max(range, item.radius);
+      if (horiz <= reach && dy <= maxVert) {
+        const score = horiz + dy * 0.16;
+        if (score < bestScore) {
+          bestScore = score;
+          best = item;
+        }
       }
     }
     if (!best) return null;

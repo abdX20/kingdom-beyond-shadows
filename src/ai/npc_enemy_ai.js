@@ -667,7 +667,8 @@ export function createAIDirector({ scene, terrain, textures, architecture, comba
 
   function createCrowdNpc({ id, nameKey, rigType, kingdom, isGuard, waypoints, homeX, homeZ, wanderR, speed, seedIdx }) {
     const rig = createCharacterRig(rigType, textures);
-    tintCrowdRig(rig, kingdom, isGuard, seedIdx);
+    if (isGuard) rig._skipExternalModel = true;
+        tintCrowdRig(rig, kingdom, isGuard, seedIdx);
     const startX = waypoints ? waypoints[0][0] : homeX;
     const startZ = waypoints ? waypoints[0][1] : homeZ;
     rig.root.position.set(startX, 0, startZ);

@@ -435,10 +435,10 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       groupsHtml += `<div class="kbs-ctrl-group"><div class="kbs-ctrl-cat">${t(group.cat)}</div>${rowsHtml}</div>`;
     }
     const notes = compact
-      ? [t('controls_note_heavy'), t('controls_note_ui')]
+      ? [/* KBS_BATCH2_CONTROLS_NOTE */ t('controls_note_heavy'), t('controls_note_ui'), '\u062a\u0642\u0631\u064a\u0628 \u0627\u0644\u0643\u0627\u0645\u064a\u0631\u0627: \u0639\u062c\u0644\u0629 \u0627\u0644\u0641\u0623\u0631\u0629']
       : [
         t('controls_note_heavy'), t('controls_note_interact'),
-        t('controls_note_sprint'), t('controls_note_gadget'), t('controls_note_ui')
+        t('controls_note_sprint'), t('controls_note_gadget'), t('controls_note_ui'), '\u062a\u0642\u0631\u064a\u0628 \u0627\u0644\u0643\u0627\u0645\u064a\u0631\u0627: \u0639\u062c\u0644\u0629 \u0627\u0644\u0641\u0623\u0631\u0629'
       ];
     modalCard.innerHTML = `
       <div class="kbs-title" style="font-size:28px;">${compact ? t('controls_quick_title') : t('controls_title')}</div>

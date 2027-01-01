@@ -733,6 +733,36 @@ export class Engine {
     this.meterPrompt = document.createElement('div');
     this.meterPrompt.style.cssText = 'margin-top:2px;font-size:11px;color:#7fe6ff;text-align:right;';
     this.hudMeters.appendChild(this.meterPrompt);
+    // KBS_BATCH3_MAIN_V1: Sixth World Clues counter, Discovery Banner & Campfire Heal Flash
+    this.meterClues = document.createElement('div');
+    this.meterClues.style.cssText = 'margin-top:2px;font-size:11px;color:#9ed8ff;text-align:right;';
+    this.meterClues.textContent = '\u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633: 0 / 5';
+    this.hudMeters.appendChild(this.meterClues);
+
+    if (!this.hudRoot.querySelector('#kbs-discovery-banner')) {
+      const ban = document.createElement('div');
+      ban.id = 'kbs-discovery-banner';
+      ban.dir = 'rtl';
+      ban.style.cssText = 'position:fixed;top:128px;left:50%;transform:translateX(-50%) translateY(-8px);min-width:260px;max-width:74vw;padding:10px 26px;text-align:center;background:linear-gradient(90deg,rgba(10,14,24,0),rgba(10,15,26,.86) 18%,rgba(10,15,26,.86) 82%,rgba(10,14,24,0));border-top:1px solid rgba(242,215,159,.48);border-bottom:1px solid rgba(242,215,159,.48);font-family:Cairo,Tahoma,sans-serif;pointer-events:none;opacity:0;transition:opacity .35s ease,transform .35s ease;z-index:15;';
+      ban.innerHTML = '<div class="kbs-db-sub" style="font-size:11px;letter-spacing:.6px;color:#8cecff;margin-bottom:2px;"></div><div class="kbs-db-title" style="font-size:21px;font-weight:800;color:#f5dca4;text-shadow:0 2px 12px rgba(0,0,0,.65);"></div>';
+      this.hudRoot.appendChild(ban);
+      this.discoveryBanner = {
+        el: ban,
+        sub: ban.querySelector('.kbs-db-sub'),
+        title: ban.querySelector('.kbs-db-title'),
+        timer: null
+      };
+    }
+
+    if (!this.hudRoot.querySelector('#kbs-heal-flash')) {
+      const hf = document.createElement('div');
+      hf.id = 'kbs-heal-flash';
+      hf.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle at center,transparent 48%,rgba(242,205,112,.48) 100%);transition:opacity .45s ease-out;z-index:10;';
+      this.hudRoot.appendChild(hf);
+      this.healFlash = hf;
+    }
+    this._lastKingdomId = null;
+    this._discoveredBannerIds = new Set();
 
     // KBS_BATCH1_MAIN_V1: Boss Health Bar, Combo Counter, Damage Vignette & Mouse Wheel Zoom
     if (!this.hudRoot.querySelector('#kbs-boss-bar')) {
@@ -777,6 +807,16 @@ export class Engine {
       vig.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle at center,transparent 54%,rgba(170,22,22,.62) 100%);transition:opacity .12s linear;z-index:9;';
       this.hudRoot.appendChild(vig);
       this.damageVignette = vig;
+    if (!this.hudRoot.querySelector('#kbs-interact-pill')) {
+      const pill = document.createElement('div');
+      pill.id = 'kbs-interact-pill';
+      pill.dir = 'rtl';
+      pill.style.cssText = 'position:fixed;bottom:78px;left:50%;transform:translateX(-50%) translateY(6px);padding:8px 18px;border-radius:999px;background:rgba(10,16,28,.86);border:1px solid rgba(127,230,255,.55);box-shadow:0 8px 24px rgba(0,0,0,.45);font:700 14px Cairo,Tahoma,sans-serif;color:#eef6ff;display:flex;align-items:center;gap:10px;pointer-events:none;opacity:0;transition:opacity .15s ease,transform .15s ease;z-index:14;';
+      pill.innerHTML = '<span style="display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 7px;border-radius:6px;background:linear-gradient(180deg,#f2d79f,#c99f52);color:#0b111c;font-weight:800;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.35);">E</span><span class="kbs-pill-txt"></span>';
+      this.hudRoot.appendChild(pill);
+      this.interactPill = pill;
+      this.interactPillText = pill.querySelector('.kbs-pill-txt');
+    }
     }
 
     this._respawnTimer = 0;
@@ -810,7 +850,17 @@ export class Engine {
     const g = this.combat.getEquipped();
     const cd = this.combat.state.cooldowns[this.combat.state.equipped];
     this.meterGadget.textContent = t(g.nameKey) + (cd > 0.05 ? ' [' + cd.toFixed(1) + 's]' : '');
-    this.meterPrompt.textContent = prompt || '';
+    this.meterPrompt.textContent = '';
+    if (this.interactPill && this.interactPillText) {
+      if (prompt) {
+        this.interactPillText.textContent = String(prompt).replace(/^\s*\[?E\]?\s*[-—:]?\s*/i, '');
+        this.interactPill.style.opacity = '1';
+        this.interactPill.style.transform = 'translateX(-50%) translateY(0)';
+      } else {
+        this.interactPill.style.opacity = '0';
+        this.interactPill.style.transform = 'translateX(-50%) translateY(6px)';
+      }
+    }
   }
 
   // KBS_KINGDOM_ATMOS_V2: Dynamic per-kingdom sun/fog/IBL + weather particles
@@ -861,6 +911,29 @@ export class Engine {
         color: 0xffffff, size: 0.42, transparent: true, opacity: 0.72,
         depthWrite: false, blending: THREE.AdditiveBlending
       });
+      // KBS_BATCH2_SOFT_POINTS_V1: Soft radial glow sprite so floating motes are round, never harsh squares
+      if (!this._softParticleTex) {
+        const sc = document.createElement('canvas');
+        sc.width = 64; sc.height = 64;
+        const sctx = sc.getContext('2d');
+        const g = sctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+        g.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+        g.addColorStop(0.32, 'rgba(255,250,235,0.72)');
+        g.addColorStop(0.70, 'rgba(220,240,255,0.18)');
+        g.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+        sctx.fillStyle = g;
+        sctx.fillRect(0, 0, 64, 64);
+        this._softParticleTex = new THREE.CanvasTexture(sc);
+        this._softParticleTex.needsUpdate = true;
+      }
+      pMat.map = this._softParticleTex;
+      pMat.transparent = true;
+      pMat.depthWrite = false;
+      pMat.alphaTest = 0.01;
+      pMat.blending = THREE.AdditiveBlending;
+      pMat.size = Math.min(Math.max((pMat.size || 0.8) * 0.72, 0.32), 0.95);
+      pMat.opacity = Math.min(pMat.opacity || 0.65, 0.58);
+      pMat.needsUpdate = true;
       const pts = new THREE.Points(pGeo, pMat);
       pts.frustumCulled = false;
       this.scene.add(pts);
@@ -1026,10 +1099,32 @@ export class Engine {
     if (this.lutPass) this.lutPass.uniforms.uResolution.value.set(bufferWidth, bufferHeight);
   }
 
+  showDiscoveryBanner(title, subtitle = '') {
+    const db = this.discoveryBanner;
+    if (!db || !title) return;
+    db.sub.textContent = subtitle || '';
+    db.title.textContent = title;
+    db.el.style.opacity = '1';
+    db.el.style.transform = 'translateX(-50%) translateY(0)';
+    if (db.timer) clearTimeout(db.timer);
+    db.timer = setTimeout(() => {
+      db.el.style.opacity = '0';
+      db.el.style.transform = 'translateX(-50%) translateY(-8px)';
+    }, 3400);
+  }
+
+  triggerHealFlash() {
+    if (!this.healFlash) return;
+    this.healFlash.style.opacity = '0.92';
+    setTimeout(() => { if (this.healFlash) this.healFlash.style.opacity = '0'; }, 140);
+  }
+
   showToast(message) {
     if (!this.hudToasts || !message) return;
-    if (message === this.lastToast) return;
+    const now = performance.now();
+    if (message === this.lastToast && (now - (this.lastToastAt || 0)) < 450) return;
     this.lastToast = message;
+    this.lastToastAt = now;
     const el = document.createElement('div');
     el.className = 'hud-toast hud-panel';
     el.dir = 'rtl';
@@ -1194,7 +1289,7 @@ export class Engine {
     if (this.playerController.player.sailing) {
       this.playerController.setSailing(false);
       this.playerController.consumeInteract();
-      this.showToast(t('hud_save_success'));
+      this.showToast('\u063a\u0627\u062f\u0631\u062a \u0627\u0644\u0642\u0627\u0631\u0628 \u0625\u0644\u0649 \u0627\u0644\u064a\u0627\u0628\u0633\u0629');
       return { type: 'disembark' };
     }
     // NPC interaction takes priority over environmental interactables.
@@ -1232,11 +1327,14 @@ export class Engine {
     } else if (result.type === 'sixthClue') {
       this.chromaticPulse.value = 1.0;
       this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
+      this.showDiscoveryBanner(`\u0634\u0638\u064a\u0629 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 (${result.count} / 5)`, '\u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u062b\u0631\u064a');
     } else if (result.type === 'fifthBell') {
       this.chromaticPulse.value = 0.7;
       this.showToast(result.message || t('q_sq001_obj2'));
     } else if (result.type === 'fifthGate') {
+      this.chromaticPulse.value = 0.85;
       this.showToast(result.unlocked ? t('realm_ornoor') : t('q_mq39_title'));
+      if (this.quests) this.quests.notifyInteract({ type: 'npc', id: 'fifth_gate' }, this.player.pos);
     } else if (result.type === 'puzzleSolved') {
       this.showToast(result.message || t('hud_quest_updated', { objective: safeT(result.id) || t('hud_active_quest') }));
       if (this.quests) this.quests.notifyInteract(result, this.player.pos);
@@ -1263,7 +1361,8 @@ export class Engine {
       this.player.health = this.player.maxHealth;
       this.player.stamina = this.player.maxStamina;
       this.player.focus = this.player.maxFocus;
-      this.showToast(t('hud_save_success'));
+      this.triggerHealFlash();
+      this.showToast('\u0627\u0633\u062a\u0631\u062d\u062a \u0639\u0646\u062f \u0646\u0627\u0631 \u0627\u0644\u0645\u062e\u064a\u0651\u0645 \u2014 \u0627\u0633\u062a\u0639\u062f\u062a \u0642\u0648\u0627\u0643 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0648\u062a\u0645 \u0627\u0644\u062d\u0641\u0638');
       if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
       if (this.menus) this.menus.saveGame(false);
     } else if (result.type === 'story') {
@@ -1554,6 +1653,31 @@ export class Engine {
     const echo = this.shared.uEchoStrength.value > 0.01
       ? t('hud_echo_active') : t('hud_echo_ready');
     this.hudKingdomChip.textContent = `${k ? k.nameAr : t('map_title')}  ·  ${echo}`;
+    if (k && k.id && k.id !== this._lastKingdomId) {
+      if (this._lastKingdomId !== null) {
+        this.showDiscoveryBanner(k.nameAr, '\u062f\u062e\u0648\u0644 \u0645\u0645\u0644\u0643\u0629');
+        if (this.audio && typeof this.audio.playUi === 'function') this.audio.playUi();
+      }
+      this._lastKingdomId = k.id;
+    }
+    if (this.architecture && Array.isArray(this.architecture.landmarks) && this._discoveredBannerIds) {
+      for (let i = 0; i < this.architecture.landmarks.length; i++) {
+        const lm = this.architecture.landmarks[i];
+        if (!lm || !lm.position || this._discoveredBannerIds.has(lm.id)) continue;
+        const dx = lm.position.x - this.player.pos.x;
+        const dz = lm.position.z - this.player.pos.z;
+        if (dx * dx + dz * dz < 42 * 42) {
+          this._discoveredBannerIds.add(lm.id);
+          const lmName = safeT(lm.nameKey);
+          if (lmName) this.showDiscoveryBanner(lmName, '\u0627\u0643\u062a\u0634\u0627\u0641 \u0645\u0639\u0644\u0645');
+          break;
+        }
+      }
+    }
+    if (this.meterClues && this.architecture && typeof this.architecture.getStats === 'function') {
+      const cCount = this.architecture.getStats().clues || 0;
+      this.meterClues.textContent = `\u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633: ${cCount} / 5`;
+    }
 
     let prompt = this.ai ? this.ai.currentPrompt : '';
     if (!prompt && this.architecture && !this.playerController.player.sailing) {
@@ -1563,7 +1687,7 @@ export class Engine {
       );
       prompt = this.formatInteractLabel(interact);
     }
-    if (this.playerController && this.playerController.player.sailing) prompt = t('hud_sail');
+    if (this.playerController && this.playerController.player.sailing) prompt = '\u0625\u0628\u062d\u0627\u0631 [W/S] \u00b7 \u062a\u0648\u062c\u064a\u0647 [A/D] \u00b7 \u0646\u0632\u0648\u0644 [E]';
     this.updateMeterDOM(prompt);
   }
 

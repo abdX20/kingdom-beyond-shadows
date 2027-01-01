@@ -11,12 +11,11 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 const gltfLoader = new GLTFLoader();
 const TEMPLATE_PROMISES = Object.create(null);
 
+// KBS_BATCH2_MODELS_V1: Keep bespoke procedural rigs for Rayan & Lian; elder GLTF for Abu Salim; towering Boss
 const RIG_MODEL_CONFIG = {
   nader:          { key: 'hero',  height: 1.85, rotationY: 0 },
-  rayan:          { key: 'npc',   height: 1.82, rotationY: 0 },
-  lian:           { key: 'npc',   height: 1.76, rotationY: 0 },
   abu_salim:      { key: 'npc',   height: 1.80, rotationY: 0 },
-  guardian:       { key: 'enemy', height: 1.88, rotationY: 0 },
+  guardian:       { key: 'enemy', height: 2.45, rotationY: 0 },
   shadow_stalker: { key: 'enemy', height: 1.82, rotationY: 0 }
 };
 
@@ -169,10 +168,10 @@ function buildNormalizedModel(template, targetHeight, rotationY = 0) {
 
 export function attachCharacterModel(rig, rigType) {
   const cfg = RIG_MODEL_CONFIG[rigType];
-  if (!cfg || !rig || !rig.root) return;
+  if (!cfg || !rig || !rig.root || rig._skipExternalModel) return;
 
   loadModelTemplate(cfg.key).then((template) => {
-    if (!template || rig._disposed || !rig.root) return;
+    if (!template || rig._disposed || !rig.root || rig._skipExternalModel) return;
 
     const model = buildNormalizedModel(template, cfg.height, cfg.rotationY);
     rig.root.add(model);

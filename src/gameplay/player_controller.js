@@ -118,9 +118,25 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
     scene.add(rig.root);
   }
 
-  function setSailing(active) {
+  // KBS_BATCH3_SKIFF_WAKE_V1: Glowing sea-wake foam ribbons trailing behind the Miravel skiff
+  const wakeMat = new THREE.MeshBasicMaterial({
+    color: 0xa6f2ff, transparent: true, opacity: 0.45,
+    side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false
+  });
+  const wakeL = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 5.2), wakeMat);
+  wakeL.rotation.x = -Math.PI * 0.5;
+  wakeL.position.set(-0.85, 0.08, 3.6);
+  wakeL.rotation.z = 0.22;
+  const wakeR = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 5.2), wakeMat);
+  wakeR.rotation.x = -Math.PI * 0.5;
+  wakeR.position.set(0.85, 0.08, 3.6);
+  wakeR.rotation.z = -0.22;
+  skiffGroup.add(wakeL, wakeR);
+
+    function setSailing(active) {
     player.sailing = Boolean(active);
     skiffGroup.visible = player.sailing;
+    if (player.sailing) { wakeMat.opacity = 0.35; }
     if (player.sailing) {
       player.vel.set(0, 0, 0);
       player.onGround = false;
@@ -534,6 +550,10 @@ export function createPlayerController({ terrain, spatialHash3D, camera, scene }
 
     getMoveBasis(SCRATCH_FWD, SCRATCH_RIGHT);
     if (player.sailing) {
+      const spdN = clamp(Math.hypot(player.vel.x, player.vel.z) / Math.max(1, PHYSICS.skiffMaxSpeed), 0, 1);
+      wakeMat.opacity = 0.14 + spdN * 0.55;
+      const wScale = 0.55 + spdN * 1.15;
+      wakeL.scale.set(1, wScale, 1); wakeR.scale.set(1, wScale, 1);
       SCRATCH_MOVE.set(0, 0, 0)
         .addScaledVector(SCRATCH_FWD, moveY)
         .addScaledVector(SCRATCH_RIGHT, moveX);
