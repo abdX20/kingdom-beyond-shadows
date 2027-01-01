@@ -557,13 +557,14 @@ export class Engine {
     const envScene = new RoomEnvironment();
     this.envRenderTarget = pmremGenerator.fromScene(envScene, 0.04);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.42;
+    // KBS_BATCH5_ATMOS_V1: Lifted twilight readability & softer PCF shadows
+    this.scene.environmentIntensity = 0.52;
     envScene.dispose();
     pmremGenerator.dispose();
 
     // Sun direction matches the twilight sky dome's Mie halo.
     const sunDir = this.shared.uSunDir.value;
-    const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 0.72);
+    const hemi = new THREE.HemisphereLight(0x9ab8e6, 0x5c4f42, 0.86);
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
@@ -583,6 +584,7 @@ export class Engine {
     key.shadow.camera.updateProjectionMatrix();
     key.shadow.bias = -0.0005;
     key.shadow.normalBias = 0.03;
+    key.shadow.radius = 2.4;
     this.scene.add(key);
     this.scene.add(key.target);
     this.keyLight = key;
@@ -884,16 +886,16 @@ export class Engine {
     const step = Math.min(Math.max(dt || 0.016, 0.001), 0.05);
     if (!this._atmColors) {
       this._atmColors = {
-        elora:   { fog: new THREE.Color(0x243b4d), dens: 0.00072, sky: new THREE.Color(0xb2d8f2), gnd: new THREE.Color(0x3a5238), sun: new THREE.Color(0xf0c98e), sunI: 1.05, pCol: new THREE.Color(0xffe082), vx: 0.4,  vy: 0.35,  vz: 0.3 },
-        varion:  { fog: new THREE.Color(0x6b8fb5), dens: 0.00084, sky: new THREE.Color(0xe6f4ff), gnd: new THREE.Color(0x5c758f), sun: new THREE.Color(0xdcf0ff), sunI: 1.05, pCol: new THREE.Color(0xffffff), vx: -1.8, vy: -4.2,  vz: 1.2 },
-        zahir:   { fog: new THREE.Color(0xb88d5a), dens: 0.00066, sky: new THREE.Color(0xffe7ba), gnd: new THREE.Color(0x8c633b), sun: new THREE.Color(0xffd78c), sunI: 1.20, pCol: new THREE.Color(0xffdfa3), vx: 3.4,  vy: -0.35, vz: 1.1 },
-        miravel: { fog: new THREE.Color(0x346f8a), dens: 0.00070, sky: new THREE.Color(0xc4f2ff), gnd: new THREE.Color(0x2c576b), sun: new THREE.Color(0xfff0d4), sunI: 1.05, pCol: new THREE.Color(0x9beeff), vx: 1.4,  vy: 0.25,  vz: -1.2 },
-        arcadia: { fog: new THREE.Color(0x4a3f75), dens: 0.00060, sky: new THREE.Color(0xf2e4ff), gnd: new THREE.Color(0x655a82), sun: new THREE.Color(0xffe9c7), sunI: 1.12, pCol: new THREE.Color(0xa6f6ff), vx: 0.2,  vy: 1.55,  vz: -0.2 }
+        elora:   { fog: new THREE.Color(0x2c485e), dens: 0.00058, sky: new THREE.Color(0xb8def7), gnd: new THREE.Color(0x435e40), sun: new THREE.Color(0xf5d298), sunI: 1.22, pCol: new THREE.Color(0xffe082), vx: 0.4,  vy: 0.35,  vz: 0.3 },
+        varion:  { fog: new THREE.Color(0x749ac2), dens: 0.00066, sky: new THREE.Color(0xebf6ff), gnd: new THREE.Color(0x637e99), sun: new THREE.Color(0xe2f3ff), sunI: 1.18, pCol: new THREE.Color(0xffffff), vx: -1.8, vy: -4.2,  vz: 1.2 },
+        zahir:   { fog: new THREE.Color(0xc49762), dens: 0.00054, sky: new THREE.Color(0xffebc2), gnd: new THREE.Color(0x966b40), sun: new THREE.Color(0xffdc96), sunI: 1.32, pCol: new THREE.Color(0xffdfa3), vx: 3.4,  vy: -0.35, vz: 1.1 },
+        miravel: { fog: new THREE.Color(0x3a7a96), dens: 0.00056, sky: new THREE.Color(0xcaf5ff), gnd: new THREE.Color(0x336378), sun: new THREE.Color(0xfff3da), sunI: 1.18, pCol: new THREE.Color(0x9beeff), vx: 1.4,  vy: 0.25,  vz: -1.2 },
+        arcadia: { fog: new THREE.Color(0x554885), dens: 0.00048, sky: new THREE.Color(0xf5e8ff), gnd: new THREE.Color(0x6f638f), sun: new THREE.Color(0xffedd0), sunI: 1.26, pCol: new THREE.Color(0xa6f6ff), vx: 0.2,  vy: 1.55,  vz: -0.2 }
       };
     }
     const k = getKingdomAt(this.player.pos.x, this.player.pos.z);
     const pal = this._atmColors[k ? k.id : 'elora'] || this._atmColors.elora;
-    const tLerp = 0.045;
+    const tLerp = 1 - Math.exp(-2.8 * step);
 
     this.shared.uFogColor.value.lerp(pal.fog, tLerp);
     if (this.shared.uFogDensity) {
@@ -922,6 +924,7 @@ export class Engine {
       }
       const pGeo = new THREE.BufferGeometry();
       pGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+      pGeo.setDrawRange(0, Math.max(80, Math.round(N * (this.preset ? this.preset.particleDensity : 0.8))));
       const pMat = new THREE.PointsMaterial({
         color: 0xffffff, size: 0.42, transparent: true, opacity: 0.72,
         depthWrite: false, blending: THREE.AdditiveBlending
