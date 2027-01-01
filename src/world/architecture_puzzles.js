@@ -3066,6 +3066,160 @@ export function createArchitectureSystem({ scene, textures, terrain, shared, pre
   function buildKingdomOverhaulV2() {
     const root = new THREE.Group();
     root.name = 'KBS_KingdomOverhaulV3';
+
+    // KBS_MIRAVEL_SHARD_BRIDGE_V1: Walkable lantern-lit wooden sea bridge from Miravel Harbor coast to sixth_miravel
+    {
+      const shardItem = interactables.find((it) => it && it.id === 'sixth_miravel');
+      if (shardItem && shardItem.position) {
+        const tx = shardItem.position.x;
+        const tz = shardItem.position.z;
+        const hx = -1080, hz = 1140; // Miravel Harbor center
+        const fullDx = tx - hx;
+        const fullDz = tz - hz;
+        const fullDist = Math.hypot(fullDx, fullDz);
+
+        if (fullDist > 24) {
+          const ux = fullDx / fullDist;
+          const uz = fullDz / fullDist;
+          // Find the last solid shoreline point along the line from Miravel Harbor toward the shard
+          let shoreDist = 28;
+          for (let d = 20; d < fullDist - 12; d += 2) {
+            const gy = terrain.heightAt(hx + ux * d, hz + uz * d);
+            if (gy >= WORLD.seaLevel + 1.1) shoreDist = d;
+          }
+          const startDist = Math.max(12, shoreDist - 4);
+          const sx = hx + ux * startDist;
+          const sz = hz + uz * startDist;
+          const startY = Math.max(WORLD.seaLevel + 1.4, terrain.heightAt(sx, sz));
+          const deckY = WORLD.seaLevel + 2.45;
+          const bridgeLen = fullDist - startDist;
+          const yaw = Math.atan2(fullDx, fullDz);
+
+          const deckMat = new THREE.MeshStandardMaterial({ color: 0x6b4c32, roughness: 0.86, metalness: 0.05 });
+          const postMat = new THREE.MeshStandardMaterial({ color: 0x46301f, roughness: 0.90, metalness: 0.05 });
+          const lanternMat = new THREE.MeshStandardMaterial({
+            color: 0x9beeff, emissive: 0x48d8ff, emissiveIntensity: 2.2, roughness: 0.25, metalness: 0.1
+          });
+
+          const bridgeGroup = new THREE.Group();
+          bridgeGroup.name = 'KBS_MiravelShardBridge';
+          const rampLen = Math.min(20, bridgeLen * 0.25);
+
+          const yAt = (distAlong) => {
+            if (distAlong < rampLen) {
+              const k = distAlong / Math.max(1, rampLen);
+              return startY + (deckY - startY) * (k * k * (3 - 2 * k));
+            }
+            return deckY;
+          };
+
+          // Visual wooden planks + side curbs every 6m
+          const segLen = 6.0;
+          const segCount = Math.ceil(bridgeLen / segLen);
+          const plankGeo = new THREE.BoxGeometry(5.6, 0.36, segLen + 0.25);
+          const railGeo = new THREE.BoxGeometry(0.22, 0.32, segLen + 0.25);
+          const postGeo = new THREE.CylinderGeometry(0.22, 0.26, 7.5, 8);
+          const lampGeo = new THREE.OctahedronGeometry(0.30, 0);
+
+          for (let i = 0; i < segCount; i++) {
+            const d0 = i * segLen;
+            const d1 = Math.min(bridgeLen, d0 + segLen);
+            const dm = (d0 + d1) * 0.5;
+            const y0 = yAt(d0);
+            const y1 = yAt(d1);
+            const ym = (y0 + y1) * 0.5;
+            const pitch = Math.atan2(y0 - y1, Math.max(0.1, d1 - d0));
+
+            const seg = new THREE.Group();
+            seg.position.set(sx + ux * dm, ym - 0.18, sz + uz * dm);
+            seg.rotation.y = yaw;
+            seg.rotation.x = pitch;
+
+            const plank = new THREE.Mesh(plankGeo, deckMat);
+            plank.receiveShadow = true;
+            plank.castShadow = true;
+            seg.add(plank);
+
+            const railL = new THREE.Mesh(railGeo, postMat);
+            railL.position.set(-2.65, 0.28, 0);
+            const railR = new THREE.Mesh(railGeo, postMat);
+            railR.position.set(2.65, 0.28, 0);
+            seg.add(railL, railR);
+            bridgeGroup.add(seg);
+
+            // Support pilings every 12m & glowing blue-flame lanterns every 24m
+            if (i % 2 === 0) {
+              const pxL = sx + ux * dm - uz * 2.5;
+              const pzL = sz + uz * dm + ux * 2.5;
+              const pxR = sx + ux * dm + uz * 2.5;
+              const pzR = sz + uz * dm - ux * 2.5;
+              const pL = new THREE.Mesh(postGeo, postMat);
+              pL.position.set(pxL, ym - 2.6, pzL);
+              const pR = new THREE.Mesh(postGeo, postMat);
+              pR.position.set(pxR, ym - 2.6, pzR);
+              bridgeGroup.add(pL, pR);
+
+              if (i % 4 === 0) {
+                const side = (i % 8 === 0) ? 1 : -1;
+                const lx = sx + ux * dm + uz * (2.5 * side);
+                const lz = sz + uz * dm - ux * (2.5 * side);
+                const lamp = new THREE.Mesh(lampGeo, lanternMat);
+                lamp.position.set(lx, ym + 1.45, lz);
+                bridgeGroup.add(lamp);
+              }
+            }
+          }
+
+          // Smooth overlapping walkable AABB colliders along the diagonal centerline
+          for (let d = 0; d <= bridgeLen; d += 2.6) {
+            const cx = sx + ux * d;
+            const cz = sz + uz * d;
+            const cy = yAt(d);
+            registerCollider(cx - 3.1, cy - 1.2, cz - 3.1, cx + 3.1, cy, cz + 3.1, {
+              kind: 'miravel_shard_bridge', walkable: true
+            });
+          }
+
+          // Destination wooden dock platform right beneath the shard
+          const dock = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.55, 10.5), deckMat);
+          dock.position.set(tx, deckY - 0.275, tz);
+          dock.receiveShadow = true;
+          dock.castShadow = true;
+          bridgeGroup.add(dock);
+
+          for (const [ox, oz] of [[-4.6, -4.6], [4.6, -4.6], [-4.6, 4.6], [4.6, 4.6]]) {
+            const cp = new THREE.Mesh(postGeo, postMat);
+            cp.position.set(tx + ox, deckY - 2.2, tz + oz);
+            bridgeGroup.add(cp);
+            const cl = new THREE.Mesh(lampGeo, lanternMat);
+            cl.position.set(tx + ox, deckY + 1.85, tz + oz);
+            bridgeGroup.add(cl);
+          }
+
+          registerCollider(tx - 5.4, deckY - 1.5, tz - 5.4, tx + 5.4, deckY, tz + 5.4, {
+            kind: 'miravel_shard_dock', walkable: true
+          });
+
+          // Ensure the shard interactable & its visual crystal sit cleanly above the dock
+          if (shardItem.position.y < deckY + 0.6) {
+            const oldY = shardItem.position.y;
+            const newY = deckY + 1.25;
+            const dyLift = newY - oldY;
+            shardItem.position.y = newY;
+            group.traverse((obj) => {
+              if (!obj || !obj.isMesh || !obj.position) return;
+              const mdx = obj.position.x - tx;
+              const mdz = obj.position.z - tz;
+              if (mdx * mdx + mdz * mdz < 6.25 && Math.abs(obj.position.y - oldY) < 2.5) {
+                obj.position.y += dyLift;
+              }
+            });
+          }
+
+          root.add(bridgeGroup);
+        }
+      }
+    }
     const anims = [];
 
     // --- Procedural High-Detail Canvas PBR Texture Generator (albedo + bump) ---

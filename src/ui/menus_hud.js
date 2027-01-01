@@ -407,18 +407,81 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
     modalCard.querySelector('#set-back').onclick = () => { audio.playUi(); setMode(state.wasTitleSettings ? 'title' : 'pause'); };
   }
 
+  // KBS_BATCH4_JOURNAL_V1: Comprehensive Arabic RTL Journal (Quests, 5 Shards + hints, Puzzles, Trust & Echoes)
   function renderJournal() {
     const j = quests.getJournalData();
-    const completed = j.completed.length ? j.completed.map((n) => `<li>${n}</li>`).join('') : `<li class="kbs-muted">${t('filter_completed')}: 0</li>`;
-    const echoes = j.echoes.length ? j.echoes.map((e) => `<li><strong>${t(e.titleKey)}</strong><div class="kbs-muted">${t(e.noteKey)}</div></li>`).join('') : `<li class="kbs-muted">${t('journal_no_echoes')}</li>`;
+    const archState = engine && engine.architecture && engine.architecture.state ? engine.architecture.state : null;
+    const clues = (archState && archState.sixthWorldClues) || {};
+    const puzzles = (archState && archState.puzzles) || {};
+
+    const shardDefs = [
+      { key: 'elora',   name: '\u0625\u064a\u0644\u0648\u0631\u0627',   hint: '\u0627\u0642\u0631\u0639 \u0627\u0644\u062c\u0631\u0633 \u0627\u0644\u062e\u0627\u0645\u0633 \u0639\u0646\u062f \u0628\u0631\u062c \u0627\u0644\u0633\u0627\u0639\u0629 \u062b\u0645 \u062a\u0641\u0642\u0651\u062f \u0627\u0644\u0645\u0643\u0627\u0646' },
+      { key: 'varion',  name: '\u0641\u0627\u0631\u064a\u0648\u0646',   hint: '\u062f\u0627\u062e\u0644 \u0643\u0647\u0641 \u0643\u0645\u0627\u0644 \u0627\u0644\u062c\u0644\u064a\u062f\u064a \u0642\u0631\u0628 \u0642\u0644\u0639\u0629 \u0627\u0644\u062d\u0631\u0627\u0633' },
+      { key: 'zahir',   name: '\u0632\u0627\u0647\u064a\u0631',          hint: '\u0628\u064a\u0646 \u0623\u0639\u0645\u062f\u0629 \u0627\u0644\u0645\u062f\u064a\u0646\u0629 \u0627\u0644\u063a\u0627\u0631\u0642\u0629 \u062a\u062d\u062a \u0627\u0644\u0631\u0645\u0627\u0644' },
+      { key: 'miravel', name: '\u0645\u064a\u0631\u0627\u0641\u064a\u0644', hint: '\u0639\u0628\u0631 \u0627\u0644\u062c\u0633\u0631 \u0627\u0644\u062e\u0634\u0628\u064a \u0627\u0644\u0645\u0636\u0627\u0621 \u0645\u0646 \u0645\u064a\u0646\u0627\u0621 \u0627\u0644\u0644\u0647\u0628 \u0627\u0644\u0623\u0632\u0631\u0642' },
+      { key: 'arcadia', name: '\u0623\u0631\u0643\u0627\u062f\u064a\u0627', hint: '\u0642\u0631\u0628 \u062e\u0632\u0646\u0629 \u062c\u0644\u0627\u0644 \u0648\u0627\u0644\u0623\u0631\u0634\u064a\u0641 \u0627\u0644\u0643\u0628\u064a\u0631' }
+    ];
+    let foundShards = 0;
+    const shardsHtml = shardDefs.map((s) => {
+      const ok = Boolean(clues[s.key]);
+      if (ok) foundShards++;
+      return `<li style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
+        <span><strong style="color:${ok ? '#7fe6a8' : '#f2d79f'};">${ok ? '\u2713 ' : '\u25cb '}${s.name}</strong></span>
+        <span class="kbs-muted" style="font-size:12px;text-align:left;">${ok ? '\u062a\u0645 \u0627\u0644\u0639\u062b\u0648\u0631 \u0639\u0644\u064a\u0647\u0627' : s.hint}</span>
+      </li>`;
+    }).join('');
+
+    const puzzleDefs = [
+      { ok: Boolean(puzzles.fiveEyed && puzzles.fiveEyed.solved), name: '\u0628\u0648\u0627\u0628\u0629 \u0627\u0644\u0639\u064a\u0648\u0646 \u0627\u0644\u062e\u0645\u0633 (\u0625\u064a\u0644\u0648\u0631\u0627)' },
+      { ok: Boolean(puzzles.acousticChimes && puzzles.acousticChimes.solved), name: '\u0623\u062c\u0631\u0627\u0633 \u0642\u0644\u0639\u0629 \u0627\u0644\u062d\u0631\u0627\u0633 (\u0641\u0627\u0631\u064a\u0648\u0646)' },
+      { ok: Boolean(puzzles.solarPrism && puzzles.solarPrism.solved), name: '\u0645\u0631\u0627\u064a\u0627 \u0627\u0644\u0645\u062f\u064a\u0646\u0629 \u0627\u0644\u063a\u0627\u0631\u0642\u0629 (\u0632\u0627\u0647\u064a\u0631)' },
+      { ok: Boolean(puzzles.phaseTide && puzzles.phaseTide.solved), name: '\u0644\u063a\u0632 \u0627\u0644\u0645\u062f\u0651 \u0627\u0644\u0637\u0648\u0631\u064a (\u0645\u064a\u0631\u0627\u0641\u064a\u0644)' },
+      { ok: Boolean(archState && archState.bellRung), name: '\u0627\u0644\u062c\u0631\u0633 \u0627\u0644\u062e\u0627\u0645\u0633 (\u0628\u0631\u062c \u0627\u0644\u0633\u0627\u0639\u0629)' }
+    ];
+    const puzzlesHtml = puzzleDefs.map((pz) =>
+      `<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;border:1px solid ${pz.ok ? 'rgba(127,230,168,.55)' : 'rgba(217,178,106,.28)'};background:${pz.ok ? 'rgba(40,95,65,.35)' : 'rgba(255,255,255,.04)'};color:${pz.ok ? '#9cf5be' : '#c8d4e3'};">${pz.ok ? '\u2713 ' : '\u2022 '}${pz.name}</span>`
+    ).join('');
+
+    const trust = j.trust || {};
+    const trustDefs = [
+      { key: 'rayan', name: '\u0631\u064a\u0627\u0646' },
+      { key: 'lian', name: '\u0644\u064a\u0627\u0646' },
+      { key: 'murad', name: '\u0645\u0631\u0627\u062f' },
+      { key: 'silence', name: '\u0627\u0644\u0635\u0645\u062a' }
+    ];
+    const trustHtml = trustDefs.map((tr) => {
+      const val = Number(trust[tr.key] || 0);
+      return `<span style="display:inline-block;padding:4px 10px;border-radius:8px;font-size:12px;background:rgba(127,230,255,.10);border:1px solid rgba(127,230,255,.28);color:#cbeeff;">${tr.name}: <strong style="color:#f2d79f;">${val}</strong></span>`;
+    }).join('');
+
+    const completed = j.completed.length
+      ? j.completed.map((n) => `<li>\u2713 ${n}</li>`).join('')
+      : `<li class="kbs-muted">${t('filter_completed')}: 0</li>`;
+    const echoes = j.echoes.length
+      ? j.echoes.map((e) => `<li><strong>${e.title || t(e.titleKey)}</strong><div class="kbs-muted">${e.note || t(e.noteKey)}</div></li>`).join('')
+      : `<li class="kbs-muted">${t('journal_no_echoes')}</li>`;
+
     modalCard.innerHTML = `
-      <div class="kbs-title" style="font-size:28px;">${t('journal_title')}</div>
-      <div style="margin-top:10px;"><strong style="color:#f2d79f;">${t('journal_active')}</strong>
-        <div style="margin-top:6px;line-height:1.9;">${j.activeTitle ? `${j.activeTitle}<br><span class="kbs-muted">${j.activeObj}</span>` : `<span class="kbs-muted">—</span>`}</div>
+      <div style="max-height:76vh;overflow-y:auto;padding-left:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;">
+          <div class="kbs-title" style="font-size:26px;margin:0;">${t('journal_title')}</div>
+          <div class="kbs-muted" style="font-size:12px;">\u0627\u0644\u0642\u0635\u0629: ${j.doneQuests || 0}/${j.totalQuests || 0} \u00b7 \u0627\u0644\u0634\u0638\u0627\u064a\u0627: ${foundShards}/5</div>
+        </div>
+        <div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(242,215,159,.08);border:1px solid rgba(242,215,159,.28);">
+          <strong style="color:#f2d79f;">${t('journal_active')}</strong>
+          <div style="margin-top:4px;line-height:1.8;">${j.activeTitle ? `${j.activeTitle}<br><span class="kbs-muted">${j.activeObj}</span>` : '<span style="color:#9cf5be;">\u0623\u0643\u0645\u0644\u062a \u0627\u0644\u0642\u0635\u0629 \u0627\u0644\u0631\u0626\u064a\u0633\u064a\u0629 \u2014 \u062a\u0627\u0628\u0639 \u062c\u0645\u0639 \u0627\u0644\u0634\u0638\u0627\u064a\u0627 \u0648\u062d\u0644 \u0627\u0644\u0623\u0644\u063a\u0627\u0632!</span>'}</div>
+        </div>
+        <div style="margin-top:14px;"><strong style="color:#8cecff;">\u0634\u0638\u0627\u064a\u0627 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 (${foundShards} / 5)</strong><ul class="kbs-list" style="margin-top:6px;">${shardsHtml}</ul></div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">\u0627\u0644\u0623\u0644\u063a\u0627\u0632 \u0648\u0627\u0644\u0628\u0648\u0627\u0628\u0627\u062a</strong><div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${puzzlesHtml}</div></div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">\u0627\u0644\u0631\u0641\u0642\u0627\u0621 \u0648\u0627\u0644\u062b\u0642\u0629</strong><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">${trustHtml}</div></div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">${t('journal_completed')}</strong><ul class="kbs-list">${completed}</ul></div>
+        <div style="margin-top:14px;"><strong style="color:#f2d79f;">${t('journal_codex')}</strong><ul class="kbs-list">${echoes}</ul></div>
       </div>
-      <div style="margin-top:14px;"><strong style="color:#f2d79f;">${t('journal_completed')}</strong><ul class="kbs-list">${completed}</ul></div>
-      <div style="margin-top:14px;"><strong style="color:#f2d79f;">${t('journal_codex')}</strong><ul class="kbs-list">${echoes}</ul></div>
-      <div style="margin-top:16px;"><button class="kbs-btn small" id="journal-back">${t('settings_back')}</button></div>`;
+      <div style="margin-top:14px;display:flex;gap:8px;">
+        <button class="kbs-btn small" id="journal-resume">\u0639\u0648\u062f\u0629 \u0644\u0644\u0639\u0628</button>
+        <button class="kbs-btn small" id="journal-back">${t('settings_back')}</button>
+      </div>`;
+    modalCard.querySelector('#journal-resume').onclick = () => { audio.playUi(); resumePlay(); };
     modalCard.querySelector('#journal-back').onclick = () => { audio.playUi(); setMode('pause'); };
   }
 

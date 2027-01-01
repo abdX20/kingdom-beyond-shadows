@@ -760,6 +760,21 @@ export class Engine {
       hf.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle at center,transparent 48%,rgba(242,205,112,.48) 100%);transition:opacity .45s ease-out;z-index:10;';
       this.hudRoot.appendChild(hf);
       this.healFlash = hf;
+    // KBS_BATCH4_MAIN_V1: Companion banter speech card (bottom-left)
+    if (!this.hudRoot.querySelector('#kbs-banter-box')) {
+      const bx = document.createElement('div');
+      bx.id = 'kbs-banter-box';
+      bx.dir = 'rtl';
+      bx.style.cssText = 'position:fixed;bottom:22px;left:20px;max-width:min(360px,44vw);padding:10px 14px;border-radius:12px;background:rgba(10,16,28,.84);border:1px solid rgba(127,230,255,.42);box-shadow:0 8px 24px rgba(0,0,0,.45);font-family:Cairo,Tahoma,sans-serif;pointer-events:none;opacity:0;transform:translateY(8px);transition:opacity .28s ease,transform .28s ease;z-index:14;';
+      bx.innerHTML = '<div class="kbs-bt-who" style="font-size:12px;font-weight:800;color:#f2d79f;margin-bottom:3px;"></div><div class="kbs-bt-txt" style="font-size:13px;line-height:1.65;color:#e7f2ff;"></div>';
+      this.hudRoot.appendChild(bx);
+      this.banterBox = {
+        el: bx,
+        who: bx.querySelector('.kbs-bt-who'),
+        txt: bx.querySelector('.kbs-bt-txt'),
+        timer: null
+      };
+    }
     }
     this._lastKingdomId = null;
     this._discoveredBannerIds = new Set();
@@ -1113,7 +1128,23 @@ export class Engine {
     }, 3400);
   }
 
-  triggerHealFlash() {
+  triggerCompanionBanter(topicKey) {
+    if (!this.ai || typeof this.ai.pickBanter !== 'function' || !this.banterBox) return;
+    const line = this.ai.pickBanter(topicKey);
+    if (!line) return;
+    this.banterBox.who.textContent = line.speaker;
+    this.banterBox.txt.textContent = '\u00ab' + line.text + '\u00bb';
+    this.banterBox.el.style.opacity = '1';
+    this.banterBox.el.style.transform = 'translateY(0)';
+    if (this.banterBox.timer) clearTimeout(this.banterBox.timer);
+    this.banterBox.timer = setTimeout(() => {
+      if (!this.banterBox) return;
+      this.banterBox.el.style.opacity = '0';
+      this.banterBox.el.style.transform = 'translateY(8px)';
+    }, 5200);
+  }
+
+    triggerHealFlash() {
     if (!this.healFlash) return;
     this.healFlash.style.opacity = '0.92';
     setTimeout(() => { if (this.healFlash) this.healFlash.style.opacity = '0'; }, 140);
@@ -1315,7 +1346,17 @@ export class Engine {
       this.player.pos.z
     );
     const result = this.architecture.interactNearest(p, COMBAT.interactRange);
-    if (!result) return null;
+    if (!result) {
+      if (this.ai && typeof this.ai.findFacedCompanion === 'function') {
+        const comp = this.ai.findFacedCompanion(this.player.pos, this.player.yaw);
+        if (comp && this.quests) {
+          this.playerController.consumeInteract();
+          this.quests.openDialogue(comp.id);
+          return { type: 'companion', id: comp.id };
+        }
+      }
+      return null;
+    }
     this.playerController.consumeInteract();
     if (typeof result === 'string') {
       this.showToast(result);
@@ -1328,6 +1369,7 @@ export class Engine {
       this.chromaticPulse.value = 1.0;
       this.showToast(result.message || t('hud_sixth_clue', { count: result.count }));
       this.showDiscoveryBanner(`\u0634\u0638\u064a\u0629 \u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u0633\u0627\u062f\u0633 (${result.count} / 5)`, '\u0627\u0643\u062a\u0634\u0627\u0641 \u0623\u062b\u0631\u064a');
+      this.triggerCompanionBanter('shard');
     } else if (result.type === 'fifthBell') {
       this.chromaticPulse.value = 0.7;
       this.showToast(result.message || t('q_sq001_obj2'));
@@ -1362,6 +1404,7 @@ export class Engine {
       this.player.stamina = this.player.maxStamina;
       this.player.focus = this.player.maxFocus;
       this.triggerHealFlash();
+      this.triggerCompanionBanter('campfire');
       this.showToast('\u0627\u0633\u062a\u0631\u062d\u062a \u0639\u0646\u062f \u0646\u0627\u0631 \u0627\u0644\u0645\u062e\u064a\u0651\u0645 \u2014 \u0627\u0633\u062a\u0639\u062f\u062a \u0642\u0648\u0627\u0643 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0648\u062a\u0645 \u0627\u0644\u062d\u0641\u0638');
       if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
       if (this.menus) this.menus.saveGame(false);
@@ -1426,6 +1469,7 @@ export class Engine {
           if (this._defeatedBosses && !this._defeatedBosses.has(e)) {
             this._defeatedBosses.add(e);
             this.showToast('\u062a\u0645 \u062f\u062d\u0631 \u062d\u0627\u0631\u0633 \u0627\u0644\u0635\u0645\u062a!');
+            this.triggerCompanionBanter('boss_defeated');
             if (this.audio && typeof this.audio.playQuest === 'function') this.audio.playQuest();
           }
           continue;
@@ -1656,6 +1700,7 @@ export class Engine {
     if (k && k.id && k.id !== this._lastKingdomId) {
       if (this._lastKingdomId !== null) {
         this.showDiscoveryBanner(k.nameAr, '\u062f\u062e\u0648\u0644 \u0645\u0645\u0644\u0643\u0629');
+        this.triggerCompanionBanter('kingdom_' + k.id);
         if (this.audio && typeof this.audio.playUi === 'function') this.audio.playUi();
       }
       this._lastKingdomId = k.id;
@@ -1686,6 +1731,10 @@ export class Engine {
         COMBAT.interactRange
       );
       prompt = this.formatInteractLabel(interact);
+    }
+    if (!prompt && this.ai && typeof this.ai.findFacedCompanion === 'function' && !this.playerController.player.sailing) {
+      const comp = this.ai.findFacedCompanion(this.player.pos, this.player.yaw);
+      if (comp) prompt = '\u062a\u062d\u062f\u0651\u062b \u0645\u0639 ' + comp.name;
     }
     if (this.playerController && this.playerController.player.sailing) prompt = '\u0625\u0628\u062d\u0627\u0631 [W/S] \u00b7 \u062a\u0648\u062c\u064a\u0647 [A/D] \u00b7 \u0646\u0632\u0648\u0644 [E]';
     this.updateMeterDOM(prompt);
