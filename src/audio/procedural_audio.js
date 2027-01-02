@@ -70,7 +70,9 @@ export function createProceduralAudio() {
     const now = ctx.currentTime;
     const m = muted ? 0 : state.master;
     master.gain.setTargetAtTime(m, now, 0.05);
-    musicBus.gain.setTargetAtTime(state.music, now, 0.08);
+    // Background music is disabled; keep musicBus at a fixed level so ambience
+    // (routed through musicBus) still plays. Music notes are never scheduled.
+    musicBus.gain.setTargetAtTime(0.42, now, 0.08);
     sfxBus.gain.setTargetAtTime(state.sfx, now, 0.05);
     if (ambienceBus) ambienceBus.gain.setTargetAtTime(muted ? 0 : 0.62, now, 0.08);
   }
@@ -285,44 +287,10 @@ export function createProceduralAudio() {
   }
 
   function startMusic() {
-    if (!ctx || musicTimer) return;
-    // Persistent low drone layer.
-    const drone = ctx.createOscillator();
-    const drone2 = ctx.createOscillator();
-    const droneGain = ctx.createGain();
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 900;
-    drone.type = 'sine';
-    drone2.type = 'triangle';
-    drone.frequency.value = 110;
-    drone2.frequency.value = 165;
-    droneGain.gain.value = 0.028;
-    drone.connect(filter); drone2.connect(filter); filter.connect(droneGain); droneGain.connect(musicBus);
-    drone.start();
-    drone2.start();
-    persistentNodes.push(drone, drone2, filter, droneGain);
-
+    // Background music intentionally disabled (keeps ambient beds/SFX active).
+    // Start ambience only; no melodic drone or scheduled music notes.
+    if (!ctx || ambienceStarted) return;
     startAmbience();
-
-    musicTimer = window.setInterval(() => {
-      if (!ctx || ctx.state !== 'running' || muted) return;
-      const scale = scales[currentKingdom] || scales.elora;
-      const t0 = ctx.currentTime + 0.02;
-      // soft pentatonic pluck
-      const note = scale[(step * 2 + (step % 3)) % scale.length] * (step % 8 === 0 ? 0.5 : 1);
-      oscTone({ bus: musicBus, type: step % 4 === 0 ? 'triangle' : 'sine', freq: note, t0, dur: 1.4, gain: step % 4 === 0 ? 0.035 : 0.022 });
-      // occasional high shimmer
-      if (step % 5 === 0) {
-        const hi = scale[(step + 2) % scale.length] * 2;
-        oscTone({ bus: musicBus, type: 'sine', freq: hi, t0: t0 + 0.08, dur: 1.8, gain: 0.012 });
-      }
-      // kingdom tint
-      if (currentKingdom === 'varion' && step % 4 === 0) noiseBurst({ t0, dur: 0.5, gain: 0.01, hp: 1200, lp: 5000, bus: musicBus });
-      if (currentKingdom === 'zahir' && step % 6 === 0) oscTone({ bus: musicBus, type: 'triangle', freq: 98, t0, dur: 1.2, gain: 0.018, slideTo: 130 });
-      if (currentKingdom === 'miravel' && step % 3 === 0) noiseBurst({ t0, dur: 0.8, gain: 0.012, hp: 200, lp: 1200, bus: musicBus });
-      step = (step + 1) % 64;
-    }, 1800);
   }
 
   // Called on kingdom change only (render loop short-circuits when id is unchanged).
@@ -337,7 +305,10 @@ export function createProceduralAudio() {
   }
 
   function setMaster(v) { state.master = Math.max(0, Math.min(1, v)); applyVolumes(); }
-  function setMusic(v) { state.music = Math.max(0, Math.min(1, v)); applyVolumes(); }
+  function setMusic(v) {
+    // Background music is disabled; keep API/state compatibility without affecting playback.
+    state.music = Math.max(0, Math.min(1, v));
+  }
   function setSfx(v) { state.sfx = Math.max(0, Math.min(1, v)); applyVolumes(); }
   function toggleMute() { muted = !muted; applyVolumes(); return muted; }
   function isMuted() { return muted; }

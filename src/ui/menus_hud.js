@@ -1,4 +1,4 @@
-﻿/* src/ui/menus_hud.js
+/* src/ui/menus_hud.js
  * RTL Arabic Title/Pause/Journal/Map/Settings UI + localStorage save/load.
  * DOM/Canvas only, no external assets.
  */
@@ -203,6 +203,7 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
   titleOverlay.innerHTML = `
     <div class="kbs-panel" style="width:min(520px,92vw);padding:28px 26px;pointer-events:auto;text-align:center;">
       <div class="kbs-title">${t('game_title')}</div>
+      <div style="margin:10px auto 14px auto;padding:10px 14px;max-width:360px;border:1px solid rgba(217,178,106,.55);border-radius:10px;background:linear-gradient(180deg,rgba(217,178,106,.12),rgba(217,178,106,.04));color:#f5d98d;font-size:20px;font-weight:700;letter-spacing:.2px;text-align:center;box-shadow:0 0 18px rgba(217,178,106,.10);">لا تنسَ عباداتك</div>
       <div class="kbs-sub">${t('game_subtitle')}<br><span class="kbs-muted">${t('map_hint')}</span></div>
       <button class="kbs-btn" id="kbs-new">${t('menu_new_game')}</button>
       <button class="kbs-btn" id="kbs-continue">${t('menu_continue')}</button>
@@ -330,7 +331,6 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       if (Number.isFinite(data.sensitivity)) state.sensitivity = clamp(data.sensitivity, 0.3, 2.0);
       if (data.audio) {
         if (Number.isFinite(data.audio.master)) audio.setMaster(data.audio.master);
-        if (Number.isFinite(data.audio.music)) audio.setMusic(data.audio.music);
         if (Number.isFinite(data.audio.sfx)) audio.setSfx(data.audio.sfx);
         if (data.audio.muted && !audio.isMuted()) audio.toggleMute();
         if (!data.audio.muted && audio.isMuted()) audio.toggleMute();
@@ -602,7 +602,6 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       <div class="kbs-title" style="font-size:28px;">${t('settings_title')}</div>
       <div class="kbs-row"><label>${t('settings_graphics')}</label><select id="set-preset">${presetOptions}</select></div>
       <div class="kbs-row"><label>${t('settings_master')}</label><input id="set-master" type="range" min="0" max="1" step="0.01" value="${a.master}"></div>
-      <div class="kbs-row"><label>${t('settings_music')}</label><input id="set-music" type="range" min="0" max="1" step="0.01" value="${a.music}"></div>
       <div class="kbs-row"><label>${t('settings_sfx')}</label><input id="set-sfx" type="range" min="0" max="1" step="0.01" value="${a.sfx}"></div>
       <div class="kbs-row"><label>${t('settings_mute')}</label><button class="kbs-btn small" id="set-mute">${a.muted ? t('opt_on') : t('opt_off')}</button></div>
       <div class="kbs-row"><label>${t('settings_sensitivity')}</label><input id="set-sens" type="range" min="0.3" max="2" step="0.05" value="${state.sensitivity}"></div>
@@ -611,7 +610,6 @@ export function createMenusAndHud({ engine, audio, quests, canvas }) {
       </div>`;
     modalCard.querySelector('#set-preset').onchange = (e) => { engine.applyPreset(e.target.value); audio.playUi(); };
     modalCard.querySelector('#set-master').oninput = (e) => { audio.setMaster(Number(e.target.value)); };
-    modalCard.querySelector('#set-music').oninput = (e) => { audio.setMusic(Number(e.target.value)); };
     modalCard.querySelector('#set-sfx').oninput = (e) => { audio.setSfx(Number(e.target.value)); };
     modalCard.querySelector('#set-mute').onclick = () => { audio.toggleMute(); audio.playUi(); renderSettings(); };
     modalCard.querySelector('#set-sens').oninput = (e) => { state.sensitivity = Number(e.target.value); };

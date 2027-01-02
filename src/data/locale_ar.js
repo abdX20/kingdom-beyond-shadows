@@ -86,7 +86,7 @@ export const LOCALE_AR = {
 
   // --- Settings & Graphics ---
   set_graphics: "الرسوميات والأداء",
-  set_audio: "الصوت والموسيقى",
+  set_audio: "?????",
   set_preset: "مستوى الجودة",
   preset_ultra: "فائق (Ultra)",
   preset_high: "عالي (High)",
@@ -107,7 +107,6 @@ export const LOCALE_AR = {
   lut_noir: "ليل نوار",
   lut_ornoor: "نور أور-نور",
   set_vol_master: "الصوت العام",
-  set_vol_music: "الموسيقى التفاعلية",
   set_vol_sfx: "المؤثرات الصوتية",
   set_vol_ambience: "أجواء العالم ونبرة الحوار",
   set_voice_cadence: "نبرات صوتية مرافقة للترجمة",
@@ -326,7 +325,6 @@ export const LOCALE_AR = {
   settings_title: "الإعدادات",
   settings_graphics: "جودة الرسوميات",
   settings_master: "الصوت العام",
-  settings_music: "الموسيقى",
   settings_sfx: "المؤثرات",
   settings_mute: "كتم الصوت",
   settings_sensitivity: "حساسية الفأرة",
